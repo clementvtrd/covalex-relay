@@ -1,0 +1,18 @@
+# Cargo build and test output
+/target/
+/Cargo.lock.tmp
+
+# Local toolchain, OCR scratch files, and user settings
+/.dev/
+
+# Game logs and crash dumps
+*.log
+*.log.*
+*.dmp
+
+# Local editor and Windows metadata
+/.idea/
+/.vscode/
+/.vs/
+Thumbs.db
+Desktop.ini

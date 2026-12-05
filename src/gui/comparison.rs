@@ -1,0 +1,380 @@
+use super::{board::Line, controls::*};
+use star_citizen_hauling::{parser::{Objective, Operation}, places::Location};
+use std::{
+    io::{self, Read}, os::windows::process::CommandExt, path::Path, process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+pub(super) const MISSION_COMBO: usize = 106;
+pub(super) const OBJECTIVE_COMBO: usize = 107;
+pub(super) const SCAN_BUTTON: usize = 108;
+pub(super) const PLACE_COMBO: usize = 109;
+pub(super) const CONFIRM_BUTTON: usize = 110;
+pub(super) const CLIPBOARD_BUTTON: usize = 112;
+pub(super) const SCAN_LABEL: &str = "Capturer le jeu";
+pub(super) const CLIPBOARD_LABEL: &str = "Image copiée";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Source {
+    Game,
+    Clipboard,
+    Automatic,
+}
+
+impl Source {
+    pub fn from_game(self) -> bool {
+        self != Self::Clipboard
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Reading {
+    operation: Operation,
+    name: String,
+    cargo: String,
+    scu: Option<u32>,
+}
+
+pub(super) struct Capture {
+    title: Option<String>,
+    pub readings: Vec<Reading>,
+}
+
+impl Capture {
+    pub fn matches_contract(&self, accepted_title: &str, targets: &[Target], board: &super::board::Board) -> bool {
+        let expected = normalized_title(accepted_title);
+        if expected.is_empty() || self.title.as_deref().map(normalized_title).as_deref() != Some(&expected) {
+            return false;
+        }
+        if [Operation::Pickup, Operation::Dropoff].into_iter().any(|operation| {
+            let count = targets.iter().filter(|(objective, _)| objective.operation == operation).count();
+            count == 0 || count != self.readings.iter().filter(|reading| reading.operation == operation).count()
+        }) {
+            return false;
+        }
+        // Contract titles repeat. Corroborate the screen with a known place or SCU total.
+        targets.iter().any(|(objective, location)| self.readings.iter().any(|reading| {
+            if reading.operation != objective.operation {
+                return false;
+            }
+            match (board.quantity(objective), reading.scu) {
+                (Some(expected), Some(scanned)) => expected == scanned,
+                _ => matches!(location, Location::Named(name) if normalized_title(name) == normalized_title(&reading.name)),
+            }
+        }))
+    }
+}
+
+fn normalized_title(text: &str) -> String {
+    let mut tag = false;
+    text.chars().flat_map(char::to_lowercase).filter_map(|character| {
+        match character {
+            '<' => { tag = true; None }
+            '>' => { tag = false; None }
+            _ if tag => None,
+            'é' | 'è' | 'ê' | 'ë' => Some('e'),
+            'à' | 'â' | 'ä' => Some('a'),
+            'î' | 'ï' => Some('i'),
+            'ô' | 'ö' => Some('o'),
+            'ù' | 'û' | 'ü' => Some('u'),
+            'ç' => Some('c'),
+            letter if letter.is_alphanumeric() => Some(letter),
+            _ => None,
+        }
+    }).collect()
+}
+
+pub(super) type Target = (Objective, Location);
+
+#[derive(Default)]
+pub(super) struct Comparison {
+    pub source: Option<Source>,
+    pub missions: Vec<(String, String)>,
+    pub mission: Option<String>,
+    pub targets: Vec<Target>,
+    pub objective: Option<usize>,
+    pub readings: Vec<Reading>,
+    pub readings_for: Option<String>,
+    pub notice: Option<String>,
+}
+
+impl Comparison {
+    pub fn target(&self) -> Option<&Target> {
+        self.targets.get(self.objective?)
+    }
+
+    pub fn content(&self) -> Vec<Line> {
+        let mut lines = vec![Line::Lead(
+            "Lecture du mobiGlas".into(),
+            "Vérifie le lieu proposé pour l’objectif sélectionné.".into(),
+        )];
+        if self.missions.is_empty() {
+            lines.push(Line::Detail("Accepte un contrat pour pouvoir le comparer.".into()));
+        } else if self.mission.is_none() {
+            lines.push(Line::Detail("Choisis le contrat ouvert dans le mobiGlas.".into()));
+        }
+        if let Some((_, location)) = self.target() {
+            lines.push(Line::Detail(format!("Lieu affiché · {}", location_label(location))));
+        }
+        if self.source.is_some() {
+            lines.push(Line::Detail("Lecture de la capture en cours…".into()));
+        } else if let Some(notice) = &self.notice {
+            lines.push(Line::Detail(notice.clone()));
+        }
+        if self.readings.is_empty() && self.source.is_none() {
+            lines.push(Line::Detail("Si la capture directe échoue, cadre « Objectifs principaux » avec Windows + Maj + S, puis clique sur « Image copiée ».".into()));
+        }
+        for reading in &self.readings {
+            lines.push(Line::Objective(reading.operation, reading.name.clone(), None));
+            if !reading.cargo.is_empty() {
+                lines.push(Line::Detail(reading.cargo.clone()));
+            }
+        }
+        lines
+    }
+
+    fn place_choices(&self) -> (Vec<String>, Option<usize>) {
+        let Some((objective, _)) = self.target() else { return (Vec::new(), None); };
+        let mut names: Vec<_> = self.readings.iter()
+            .filter(|reading| reading.operation == objective.operation)
+            .map(|reading| reading.name.clone())
+            .collect();
+        names.sort();
+        names.dedup();
+        let same_operation = self.targets.iter().filter(|(other, _)| other.operation == objective.operation).count();
+        let selection = (names.len() == 1 && same_operation == 1).then_some(0);
+        (names, selection)
+    }
+
+    pub fn snapshot(&self) -> Form {
+        let mut missions = vec!["Choisir un contrat".to_string()];
+        missions.extend(self.missions.iter().map(|(_, label)| label.clone()));
+        let selected_mission = self.mission.as_ref().and_then(|current| {
+            self.missions.iter().position(|(id, _)| id == current)
+        }).map_or(0, |index| index + 1);
+        let mut objectives = vec!["Choisir un objectif".to_string()];
+        objectives.extend(self.targets.iter().map(|(objective, location)| {
+            let operation = match objective.operation {
+                Operation::Pickup => "Retrait",
+                Operation::Dropoff => "Dépôt",
+            };
+            let index = objective.objective_id.rsplit('_').next().unwrap_or(&objective.objective_id);
+            format!("{operation} {index} · {}", location_label(location))
+        }));
+        let (places, selected_place) = self.place_choices();
+        Form { missions, selected_mission, objectives, selected_objective: self.objective.map_or(0, |index| index + 1), places, selected_place, busy: self.source.is_some() }
+    }
+}
+
+fn location_label(location: &Location) -> String {
+    match location {
+        Location::Unknown => "Lieu inconnu".into(),
+        Location::Named(name) => name.clone(),
+        Location::Ambiguous(names) => format!("Lieu ambigu ({})", names.join(" / ")),
+    }
+}
+
+pub(super) struct Form {
+    missions: Vec<String>,
+    selected_mission: usize,
+    objectives: Vec<String>,
+    selected_objective: usize,
+    places: Vec<String>,
+    selected_place: Option<usize>,
+    busy: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Controls {
+    pub mission: Handle,
+    pub objective: Handle,
+    pub scan: Handle,
+    pub clipboard: Handle,
+    pub place: Handle,
+    pub confirm: Handle,
+    labels: [Handle; 3],
+}
+
+impl Controls {
+    pub fn create(window: Handle) -> io::Result<Self> {
+        const WS_TABSTOP: u32 = 0x0001_0000;
+        const WS_VSCROLL: u32 = 0x0020_0000;
+        const DROPDOWN_LIST: u32 = WS_TABSTOP | WS_VSCROLL | 3 | 0x0010 | 0x0200;
+        const EDITABLE_DROPDOWN: u32 = WS_TABSTOP | WS_VSCROLL | 2 | 0x40 | 0x0010 | 0x0200;
+        const OWNER_DRAW_BUTTON: u32 = WS_TABSTOP | 0x000b;
+        Ok(Self {
+            mission: create_control(window, MISSION_COMBO, "COMBOBOX", "", DROPDOWN_LIST, 0)?,
+            objective: create_control(window, OBJECTIVE_COMBO, "COMBOBOX", "", DROPDOWN_LIST, 0)?,
+            scan: create_control(window, SCAN_BUTTON, "BUTTON", SCAN_LABEL, OWNER_DRAW_BUTTON, 0)?,
+            clipboard: create_control(window, CLIPBOARD_BUTTON, "BUTTON", CLIPBOARD_LABEL, OWNER_DRAW_BUTTON, 0)?,
+            place: create_control(window, PLACE_COMBO, "COMBOBOX", "", EDITABLE_DROPDOWN, 0)?,
+            confirm: create_control(window, CONFIRM_BUTTON, "BUTTON", "Confirmer le lieu", OWNER_DRAW_BUTTON, 0)?,
+            labels: [
+                create_control(window, 113, "STATIC", "Contrat", 0, 0)?,
+                create_control(window, 114, "STATIC", "Objectif", 0, 0)?,
+                create_control(window, 115, "STATIC", "Lieu vérifié", 0, 0)?,
+            ],
+        })
+    }
+
+    pub fn fields(self) -> impl Iterator<Item = Handle> {
+        [self.mission, self.objective, self.scan, self.clipboard, self.place, self.confirm]
+            .into_iter().chain(self.labels)
+    }
+
+    pub fn actions(self) -> [Handle; 3] {
+        [self.scan, self.clipboard, self.confirm]
+    }
+
+    pub fn show(self, showing: bool) {
+        // The parent window owns these child controls.
+        unsafe {
+            for control in self.fields() {
+                ShowWindow(control, if showing { 5 } else { 0 });
+            }
+        }
+    }
+
+    pub fn layout(self, window: Handle) {
+        let mut rect = Rect::default();
+        // Combo box heights include their drop-down lists. The closed controls are one row high.
+        unsafe {
+            GetClientRect(window, &mut rect);
+            let width = (rect.right - 32).max(0);
+            for (index, (label, field)) in self.labels.into_iter()
+                .zip([self.mission, self.objective, self.place]).enumerate()
+            {
+                let top = CONTENT_TOP + index as i32 * 30;
+                MoveWindow(label, 14, top + 5, 87, 24, 1);
+                MoveWindow(field, 106, top, (width - 94).max(0), 205, 1);
+            }
+        }
+    }
+
+    pub fn render(self, form: Form) {
+        combo_items(self.mission, &form.missions, Some(form.selected_mission));
+        combo_items(self.objective, &form.objectives, Some(form.selected_objective));
+        combo_items(self.place, &form.places, form.selected_place);
+        const CB_SETCUEBANNER: u32 = 0x1703;
+        // The editable combo box copies this cue text during the synchronous call.
+        unsafe {
+            SendMessageW(self.place, CB_SETCUEBANNER, 0, wide("Lieu vérifié à saisir ou choisir").as_ptr() as isize);
+            EnableWindow(self.mission, i32::from(!form.busy && form.missions.len() > 1));
+            EnableWindow(self.objective, i32::from(!form.busy && form.objectives.len() > 1));
+            EnableWindow(self.scan, i32::from(!form.busy));
+            EnableWindow(self.clipboard, i32::from(!form.busy));
+            EnableWindow(self.place, i32::from(!form.busy && form.selected_objective != 0));
+            EnableWindow(self.confirm, i32::from(!form.busy && form.selected_objective != 0));
+        }
+    }
+}
+
+pub(super) fn read_capture(source: Source) -> io::Result<Capture> {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let system = std::env::var_os("SystemRoot").ok_or_else(|| {
+        io::Error::new(io::ErrorKind::NotFound, "Le dossier système Windows est introuvable.")
+    })?;
+    let powershell = Path::new(&system).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    let project = star_citizen_hauling::installation::directory();
+    let script = project.join("scripts/ocr-mobiglas.ps1");
+    let temp = project.join(".dev/temp");
+    std::fs::create_dir_all(&temp)?;
+    let mut command = Command::new(powershell);
+    command.args(["-NoProfile", "-NonInteractive", "-STA", "-File"])
+        .arg(script)
+        .arg("-PourInterface")
+        .env("TEMP", &temp)
+        .env("TMP", &temp)
+        .creation_flags(CREATE_NO_WINDOW);
+    if source.from_game() {
+        command.arg("-CapturerJeu");
+    }
+    if source == Source::Automatic {
+        command.arg("-Acceptation");
+    }
+    let mut child = command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if started.elapsed() >= Duration::from_secs(6) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::other("La lecture de la capture a expiré."));
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    };
+    if !status.success() {
+        return Err(io::Error::other("Capture illisible. Utilise « Image copiée » après une capture manuelle."));
+    }
+    let mut output = Vec::new();
+    child.stdout.ok_or_else(|| io::Error::other("Sortie OCR indisponible."))?.read_to_end(&mut output)?;
+    parse_readings(&output)
+}
+
+fn parse_readings(bytes: &[u8]) -> io::Result<Capture> {
+    let text = std::str::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    if let Some(message) = text.lines().find_map(|line| line.strip_prefix("error\t")) {
+        return Err(io::Error::other(message.to_owned()));
+    }
+    let title = text.lines().find_map(|line| line.strip_prefix("title\t")).map(str::to_owned);
+    let readings: Vec<_> = text.lines().filter_map(|line| {
+        let mut fields = line.splitn(4, '\t');
+        let operation = match fields.next()? {
+            "pickup" => Operation::Pickup,
+            "dropoff" => Operation::Dropoff,
+            _ => return None,
+        };
+        let name = fields.next()?.trim();
+        let quantity = fields.next()?.trim();
+        let resource = fields.next()?.trim();
+        if name.is_empty() {
+            return None;
+        }
+        let cargo = if quantity.is_empty() { String::new() } else { format!("{quantity} SCU · {resource}") };
+        Some(Reading { operation, name: name.into(), cargo, scu: quantity.parse().ok() })
+    }).collect();
+    if readings.is_empty() {
+        return Err(io::Error::other("Aucun objectif reconnu dans la capture."));
+    }
+    Ok(Capture { title, readings })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_names_and_quantities_from_the_worker() {
+        let capture = parse_readings("title\tDÉBUTANT - Direct STELLAIRE MOYEN [SP]\r\npickup\tEverus Harbor\t\t\r\ndropoff\tFaithful Dream Station\t93\tQuartz (Brut)\r\n".as_bytes()).unwrap();
+        let readings = capture.readings;
+        assert_eq!(capture.title.as_deref(), Some("DÉBUTANT - Direct STELLAIRE MOYEN [SP]"));
+        assert_eq!(readings.len(), 2);
+        assert_eq!(readings[0].operation, Operation::Pickup);
+        assert_eq!(readings[1].cargo, "93 SCU · Quartz (Brut)");
+        assert!(parse_readings(b"sortie non reconnue").is_err());
+    }
+
+    #[test]
+    fn automatic_capture_requires_a_matching_title_and_corroborating_objectives() {
+        let capture = parse_readings("title\tDébutant [SP]\npickup\tEverus Harbor\t\t\ndropoff\tFaithful Dream Station\t93\tQuartz\n".as_bytes()).unwrap();
+        let target = |operation, location| (Objective {
+            timestamp: String::new(), mission_id: "mission".into(),
+            objective_id: format!("{operation:?}"), contract: "HaulCargo_Test".into(),
+            contract_definition_id: String::new(), operation, zone_host_id: 1,
+            zone_session: 0, position: [1.0, 2.0, 3.0],
+        }, location);
+        let board = super::super::board::Board::default();
+        let mut targets = [
+            target(Operation::Pickup, Location::Named("Everus Harbor".into())),
+            target(Operation::Dropoff, Location::Unknown),
+        ];
+        let title = "DÉBUTANT <EM4>[SP]</EM4>";
+        assert!(capture.matches_contract(title, &targets, &board));
+        assert!(!capture.matches_contract("Autre contrat", &targets, &board));
+        assert!(!capture.matches_contract(title, &targets[..1], &board));
+        targets[0].1 = Location::Named("Port Tressler".into());
+        assert!(!capture.matches_contract(title, &targets, &board));
+    }
+}

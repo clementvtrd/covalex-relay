@@ -1,0 +1,52 @@
+name: Windows release
+
+on:
+  release:
+    types: [published]
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-2022
+    env:
+      RUST_TARGET: x86_64-pc-windows-msvc
+    steps:
+      - name: Check out the release tag
+        uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ inputs.tag || github.event.release.tag_name }}
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --target $env:RUST_TARGET
+
+      - name: Build Windows executable
+        run: cargo +stable build --release --locked --target $env:RUST_TARGET
+
+      - name: Package Windows release
+        shell: pwsh
+        run: |
+          $package = New-Item -ItemType Directory -Path 'target/release-package'
+          $scripts = New-Item -ItemType Directory -Path (Join-Path $package.FullName 'scripts')
+          Copy-Item "target/$env:RUST_TARGET/release/covalex-relay.exe" $package.FullName
+          Copy-Item 'scripts/ocr-mobiglas.ps1','scripts/capture-star-citizen.ps1' $scripts.FullName
+          Copy-Item 'LICENSE','README.md' $package.FullName
+          $font = New-Item -ItemType Directory -Path (Join-Path $package.FullName 'assets/fonts/rajdhani')
+          Copy-Item 'assets/fonts/rajdhani/OFL.txt' $font.FullName
+          Copy-Item 'assets/covalex-relay-logo.png' (Join-Path $package.FullName 'assets')
+          & (Join-Path $package.FullName 'covalex-relay.exe') --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive -Path "$($package.FullName)/*" -DestinationPath 'target/covalex-relay-windows-x64.zip'
+
+      - name: Attach archive to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+        run: gh release upload --repo $env:GITHUB_REPOSITORY --clobber -- $env:RELEASE_TAG 'target/covalex-relay-windows-x64.zip'
