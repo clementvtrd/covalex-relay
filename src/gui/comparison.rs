@@ -11,6 +11,8 @@ pub(super) const SCAN_BUTTON: usize = 108;
 pub(super) const PLACE_COMBO: usize = 109;
 pub(super) const CONFIRM_BUTTON: usize = 110;
 pub(super) const CLIPBOARD_BUTTON: usize = 112;
+pub(super) const IMPORT_BUTTON: usize = 116;
+pub(super) const IMPORT_LABEL: &str = "Importer un contrat depuis le mobiGlas";
 pub(super) const SCAN_LABEL: &str = "Rescanner le contrat sélectionné";
 pub(super) const CLIPBOARD_LABEL: &str = "Image copiée";
 
@@ -19,6 +21,7 @@ pub(super) enum Source {
     Game,
     Clipboard,
     Automatic,
+    Import,
 }
 
 impl Source {
@@ -33,6 +36,7 @@ pub(super) struct Reading {
     name: String,
     cargo: String,
     scu: Option<u32>,
+    delivered: Option<u32>,
 }
 
 pub(super) struct Capture {
@@ -41,6 +45,38 @@ pub(super) struct Capture {
 }
 
 impl Capture {
+    pub fn import_plan(&self) -> io::Result<ImportPlan> {
+        let invalid = || io::Error::other("Contrat incomplet ou déjà en cours de livraison. Affiche tous les objectifs d’un contrat de fret avant le premier retrait.");
+        let title = self.title.as_deref().filter(|title| !normalized_title(title).is_empty()).ok_or_else(invalid)?;
+        let mut stops = Vec::new();
+        let mut resource = None;
+        let mut total = 0u32;
+        let mut pickups = 0;
+        for reading in &self.readings {
+            if reading.operation == Operation::Pickup {
+                pickups += 1;
+            } else {
+                let quantity = reading.scu.filter(|&value| value > 0).ok_or_else(invalid)?;
+                if reading.delivered != Some(0) || reading.cargo.is_empty() {
+                    return Err(invalid());
+                }
+                if resource.is_some_and(|name| name != reading.cargo) {
+                    return Err(io::Error::other("L’import OCR accepte une seule ressource par contrat."));
+                }
+                resource = Some(reading.cargo.as_str());
+                total = total.checked_add(quantity).ok_or_else(invalid)?;
+            }
+            stops.push((reading.operation, reading.name.clone(), reading.scu));
+        }
+        let resource = resource.filter(|_| pickups > 0).ok_or_else(invalid)?;
+        if pickups == 1 {
+            if let Some((_, _, quantity)) = stops.iter_mut().find(|(operation, _, _)| *operation == Operation::Pickup) {
+                *quantity = Some(total);
+            }
+        }
+        Ok(ImportPlan { title: title.into(), resource: resource.into(), stops })
+    }
+
     pub fn has_title(&self, expected: &str) -> bool {
         let expected = normalized_title(expected);
         !expected.is_empty() && self.title.as_deref().map(normalized_title).as_deref() == Some(&expected)
@@ -67,6 +103,12 @@ impl Capture {
             }
         }))
     }
+}
+
+pub(super) struct ImportPlan {
+    pub title: String,
+    pub resource: String,
+    pub stops: Vec<(Operation, String, Option<u32>)>,
 }
 
 fn normalized_title(text: &str) -> String {
@@ -100,6 +142,7 @@ pub(super) struct Comparison {
     pub readings: Vec<Reading>,
     pub readings_for: Option<String>,
     pub notice: Option<String>,
+    pub import: Option<ImportPlan>,
 }
 
 impl Comparison {
@@ -108,14 +151,25 @@ impl Comparison {
     }
 
     pub fn content(&self) -> Vec<Line> {
+        if let Some(plan) = &self.import {
+            let mut lines = vec![
+                Line::Lead(plan.title.clone(), "Vérifie tous les objectifs, puis clique de nouveau sur l’icône d’import pour ajouter le contrat.".into()),
+                Line::Detail(plan.resource.clone()),
+            ];
+            lines.extend(plan.stops.iter().map(|(operation, name, scu)| {
+                let label = scu.map_or_else(|| name.clone(), |scu| format!("{name} · {scu} SCU"));
+                Line::Objective(*operation, label, None)
+            }));
+            return lines;
+        }
         let mut lines = vec![Line::Lead(
             "Lecture du mobiGlas".into(),
             "Vérifie le lieu proposé pour l’objectif sélectionné.".into(),
         )];
         if self.missions.is_empty() {
-            lines.push(Line::Detail("Accepte un contrat pour pouvoir le comparer.".into()));
+            lines.push(Line::Detail("Ouvre un contrat de fret dans le mobiGlas, puis clique sur l’icône d’import pour l’ajouter.".into()));
         } else if self.mission.is_none() {
-            lines.push(Line::Detail("Choisis le contrat ouvert dans le mobiGlas, puis clique sur l’icône de capture.".into()));
+            lines.push(Line::Detail("Choisis le contrat ouvert dans le mobiGlas, puis clique sur l’icône de capture à côté de la liste.".into()));
         }
         if let Some((_, location)) = self.target() {
             lines.push(Line::Detail(format!("Lieu affiché · {}", location_label(location))));
@@ -130,8 +184,8 @@ impl Comparison {
         }
         for reading in &self.readings {
             lines.push(Line::Objective(reading.operation, reading.name.clone(), None));
-            if !reading.cargo.is_empty() {
-                lines.push(Line::Detail(reading.cargo.clone()));
+            if let Some(scu) = reading.scu {
+                lines.push(Line::Detail(format!("Lu dans le mobiGlas · {scu} SCU · {}", reading.cargo)));
             }
         }
         lines
@@ -166,7 +220,7 @@ impl Comparison {
             format!("{operation} {index} · {}", location_label(location))
         }));
         let (places, selected_place) = self.place_choices();
-        Form { missions, selected_mission, objectives, selected_objective: self.objective.map_or(0, |index| index + 1), places, selected_place, busy: self.source.is_some() }
+        Form { missions, selected_mission, objectives, selected_objective: self.objective.map_or(0, |index| index + 1), places, selected_place, busy: self.source.is_some(), import_pending: self.import.is_some() }
     }
 }
 
@@ -186,6 +240,7 @@ pub(super) struct Form {
     places: Vec<String>,
     selected_place: Option<usize>,
     busy: bool,
+    import_pending: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -194,6 +249,7 @@ pub(super) struct Controls {
     pub objective: Handle,
     pub scan: Handle,
     pub clipboard: Handle,
+    pub import: Handle,
     pub place: Handle,
     pub confirm: Handle,
     labels: [Handle; 3],
@@ -211,6 +267,7 @@ impl Controls {
             objective: create_control(window, OBJECTIVE_COMBO, "COMBOBOX", "", DROPDOWN_LIST, 0)?,
             scan: create_control(window, SCAN_BUTTON, "BUTTON", SCAN_LABEL, OWNER_DRAW_BUTTON, 0)?,
             clipboard: create_control(window, CLIPBOARD_BUTTON, "BUTTON", CLIPBOARD_LABEL, OWNER_DRAW_BUTTON, 0)?,
+            import: create_control(window, IMPORT_BUTTON, "BUTTON", IMPORT_LABEL, OWNER_DRAW_BUTTON, 0)?,
             place: create_control(window, PLACE_COMBO, "COMBOBOX", "", EDITABLE_DROPDOWN, 0)?,
             confirm: create_control(window, CONFIRM_BUTTON, "BUTTON", "Confirmer le lieu", OWNER_DRAW_BUTTON, 0)?,
             labels: [
@@ -222,12 +279,12 @@ impl Controls {
     }
 
     pub fn fields(self) -> impl Iterator<Item = Handle> {
-        [self.mission, self.objective, self.scan, self.clipboard, self.place, self.confirm]
+        [self.mission, self.objective, self.scan, self.clipboard, self.import, self.place, self.confirm]
             .into_iter().chain(self.labels)
     }
 
     pub fn actions(self) -> [Handle; 3] {
-        [self.scan, self.clipboard, self.confirm]
+        [self.clipboard, self.confirm, self.import]
     }
 
     pub fn show(self, showing: bool) {
@@ -250,8 +307,10 @@ impl Controls {
             {
                 let top = CONTENT_TOP + index as i32 * 30;
                 MoveWindow(label, 14, top + 5, 87, 24, 1);
-                MoveWindow(field, 106, top, (width - 94).max(0), 205, 1);
+                let scan_space = if index == 0 { 34 } else { 0 };
+                MoveWindow(field, 106, top, (width - 94 - scan_space).max(0), 205, 1);
             }
+            MoveWindow(self.scan, rect.right - 49, CONTENT_TOP, 28, 27, 1);
         }
     }
 
@@ -267,8 +326,9 @@ impl Controls {
             EnableWindow(self.objective, i32::from(!form.busy && form.objectives.len() > 1));
             EnableWindow(self.scan, i32::from(!form.busy && form.selected_mission != 0));
             EnableWindow(self.clipboard, i32::from(!form.busy));
-            EnableWindow(self.place, i32::from(!form.busy && form.selected_objective != 0));
-            EnableWindow(self.confirm, i32::from(!form.busy && form.selected_objective != 0));
+            EnableWindow(self.import, i32::from(!form.busy));
+            EnableWindow(self.place, i32::from(!form.busy && !form.import_pending && form.selected_objective != 0));
+            EnableWindow(self.confirm, i32::from(!form.busy && !form.import_pending && form.selected_objective != 0));
         }
     }
 }
@@ -326,7 +386,7 @@ fn parse_readings(bytes: &[u8]) -> io::Result<Capture> {
     }
     let title = text.lines().find_map(|line| line.strip_prefix("title\t")).map(str::to_owned);
     let readings: Vec<_> = text.lines().filter_map(|line| {
-        let mut fields = line.splitn(4, '\t');
+        let mut fields = line.splitn(5, '\t');
         let operation = match fields.next()? {
             "pickup" => Operation::Pickup,
             "dropoff" => Operation::Dropoff,
@@ -338,8 +398,11 @@ fn parse_readings(bytes: &[u8]) -> io::Result<Capture> {
         if name.is_empty() {
             return None;
         }
-        let cargo = if quantity.is_empty() { String::new() } else { format!("{quantity} SCU · {resource}") };
-        Some(Reading { operation, name: name.into(), cargo, scu: quantity.parse().ok() })
+        let delivered = fields.next().and_then(|value| value.trim().parse().ok());
+        Some(Reading {
+            operation, name: name.into(), cargo: resource.into(),
+            scu: quantity.parse().ok(), delivered,
+        })
     }).collect();
     if readings.is_empty() {
         return Err(io::Error::other("Aucun objectif reconnu dans la capture."));
@@ -358,8 +421,25 @@ mod tests {
         assert_eq!(capture.title.as_deref(), Some("DÉBUTANT - Direct STELLAIRE MOYEN [SP]"));
         assert_eq!(readings.len(), 2);
         assert_eq!(readings[0].operation, Operation::Pickup);
-        assert_eq!(readings[1].cargo, "93 SCU · Quartz (Brut)");
+        assert_eq!(readings[1].cargo, "Quartz (Brut)");
         assert!(parse_readings(b"sortie non reconnue").is_err());
+    }
+
+    #[test]
+    fn import_adds_a_complete_contract_once_and_rejects_deliveries_in_progress() {
+        let screen = b"title\tDirect freight\npickup\tEverus Harbor\t\t\t\ndropoff\tFaithful Dream Station\t93\tQuartz\t0\n";
+        let capture = parse_readings(screen).unwrap();
+        let mut board = Board::default();
+        board.capacity = std::num::NonZeroU32::new(120);
+        assert!(board.missions().is_empty());
+        let mission = board.import_contract(capture.import_plan().unwrap()).unwrap();
+        let targets = board.targets(&mission);
+        assert_eq!(targets.len(), 2);
+        assert!(targets.iter().all(|(objective, _)| board.quantity(objective) == Some(93)));
+        assert!(board.route_content().iter().any(|line| matches!(line, Line::Stop(_, name, _) if name == "Faithful Dream Station")));
+        assert!(board.import_contract(capture.import_plan().unwrap()).is_none());
+        let partial = b"title\tDirect freight\npickup\tEverus Harbor\t\t\t\ndropoff\tFaithful Dream Station\t93\tQuartz\t20\n";
+        assert!(parse_readings(partial).unwrap().import_plan().is_err());
     }
 
     #[test]

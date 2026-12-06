@@ -35,6 +35,7 @@ pub(super) enum Button {
 }
 
 pub(super) enum Icon {
+    Import,
     Objectives,
     Route,
     Compare,
@@ -317,6 +318,7 @@ unsafe fn draw_icon(item: &DrawItem, icon: Icon, color: u32) {
             &[[5, 10], [7, 8], [9, 10], [11, 7]],
         ],
         Icon::Confirm => &[&[[2, 8], [6, 12], [14, 3]]],
+        Icon::Import => &[&[[3, 8], [13, 8]], &[[8, 3], [8, 13]]],
     };
     let pen = CreatePen(0, 2, color);
     if pen.is_null() {

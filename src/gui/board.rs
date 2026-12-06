@@ -33,6 +33,7 @@ pub(super) struct Board {
     completed: BTreeSet<ObjectiveKey>,
     quantities: BTreeMap<ObjectiveKey, u32>,
     done_scu: BTreeMap<ObjectiveKey, u32>,
+    imported: BTreeMap<String, (String, String)>,
     pub capacity: Option<NonZeroU32>,
     pub capacity_notice: Option<String>,
     resources: crate::resources::Resources,
@@ -42,7 +43,7 @@ impl Default for Board {
     fn default() -> Self {
         Self { status: "Ouverture du journal…".into(), objectives: BTreeMap::new(),
             completed: BTreeSet::new(), quantities: BTreeMap::new(),
-            done_scu: BTreeMap::new(),
+            done_scu: BTreeMap::new(), imported: BTreeMap::new(),
             capacity: None, capacity_notice: None, resources: Default::default() }
     }
 }
@@ -53,6 +54,9 @@ impl Board {
     }
 
     fn cargo_label<'a>(&'a self, objective: &'a Objective) -> &'a str {
+        if let Some((_, resource)) = self.imported.get(&objective.mission_id) {
+            return resource;
+        }
         self.resources.name(&objective.contract)
             .unwrap_or_else(|| objective.contract.strip_prefix("HaulCargo_").unwrap_or(&objective.contract))
     }
@@ -61,7 +65,10 @@ impl Board {
         self.objectives.values().map(|(objective, _)| {
             let id = objective.mission_id.clone();
             let short: String = id.chars().take(8).collect();
-            let contract = self.cargo_label(objective);
+            let contract = self.imported.get(&id).map_or_else(
+                || self.cargo_label(objective),
+                |(title, _)| title,
+            );
             (id, format!("[{short}] {contract}"))
         }).collect::<BTreeMap<_, _>>().into_iter().collect()
     }
@@ -73,6 +80,43 @@ impl Board {
 
     pub(super) fn quantity(&self, objective: &Objective) -> Option<u32> {
         self.quantities.get(&key(objective)).copied()
+    }
+
+    pub(super) fn is_imported(&self, objective: &Objective) -> bool {
+        self.imported.contains_key(&objective.mission_id)
+    }
+
+    pub(super) fn import_contract(&mut self, plan: super::comparison::ImportPlan) -> Option<String> {
+        let duplicate = self.missions().iter().any(|(mission, _)| {
+            let mut existing = self.targets(mission);
+            plan.stops.len() == existing.len() && plan.stops.iter().all(|(operation, name, scu)| {
+                let index = existing.iter().position(|(objective, location)| {
+                    *operation == objective.operation
+                        && matches!(location, Location::Named(place) if place.eq_ignore_ascii_case(name))
+                        && self.cargo_label(objective).eq_ignore_ascii_case(&plan.resource)
+                        && scu.zip(self.quantity(objective)).is_none_or(|(scanned, current)| scanned == current)
+                });
+                index.is_some_and(|index| { existing.swap_remove(index); true })
+            })
+        });
+        if duplicate {
+            return None;
+        }
+        let mission = format!("ocr-{:04}", self.imported.len() + 1);
+        self.imported.insert(mission.clone(), (plan.title, plan.resource));
+        for (index, (operation, name, scu)) in plan.stops.into_iter().enumerate() {
+            let objective = Objective {
+                timestamp: String::new(), mission_id: mission.clone(), objective_id: (index + 1).to_string(),
+                contract: String::new(), contract_definition_id: String::new(), operation,
+                zone_host_id: 0, zone_session: 0, position: [0.0; 3],
+            };
+            let key = key(&objective);
+            self.observe(Event::Objective(objective, Location::Named(name)));
+            if scu.is_some() {
+                self.observe(Event::QuantityUpdated(key, scu));
+            }
+        }
+        Some(mission)
     }
 
     pub(super) fn observe(&mut self, event: Event) -> bool {

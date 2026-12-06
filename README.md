@@ -42,13 +42,19 @@ Contracts without a detected pickup or delivery stay pending. For unnamed locati
 
 When Relay detects a Covalex contract acceptance in the log, it tries to read the visible title and objectives in the background. Matching results appear under **Comparer** (Compare). If the panel is missing, for example when accepting a shared contract invitation, or the capture cannot be tied to the contract, log tracking continues.
 
-To rescan a contract, open it in the mobiGlas with **Objectifs principaux** (Main objectives) visible. Select the same contract under **Comparer** (Compare), then click the capture icon in the toolbar. The overlay briefly hides during capture. If Relay knows the contract title, it checks that title against the capture.
+To rescan a contract, open it in the mobiGlas with **Objectifs principaux** (Main objectives) visible. Select the same contract under **Comparer** (Compare), then click the capture icon next to the contract list. The overlay briefly hides during capture. If Relay knows the contract title, it checks that title against the capture.
 
 If direct capture has trouble finding the panel, select the objectives area with **Windows + Shift + S**, then click **Image copiée** (Clipboard image). Keep the game visible in windowed or borderless mode for direct capture.
 
 Select the objective, check the current location, and select or enter the correct name. Click **Confirmer le lieu** (Confirm location) to save the correction. If there are multiple pickups or deliveries, select the matching objective explicitly. **Retour** (Back) returns to the previous view.
 
 Corrections are saved per objective in **.dev/lieux-confirmes.tsv**. The open overlay and route update automatically.
+
+### Import a contract from the mobiGlas
+
+If you started Relay after accepting a contract, open the contract in the mobiGlas and keep all **Objectifs principaux** visible. In **Comparer**, click the **+** icon to scan it. Review the title, pickups, deliveries, and quantities, then click the same icon again to confirm. The contract appears in **Objectifs** and **Itinéraire** for the current Relay session.
+
+Import before picking up any cargo. OCR imports a single commodity and rejects deliveries that already show progress. With several pickup locations, Relay needs enough quantity information to calculate a capacity-limited route.
 
 ### Command line
 
