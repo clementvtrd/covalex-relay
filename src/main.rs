@@ -85,7 +85,8 @@ fn print_route(path: &Path) -> io::Result<()> {
                     Operation::Pickup => "Retrait",
                     Operation::Dropoff => "Dépôt",
                 };
-                let cargo = resources.name(&action.objective.contract).unwrap_or(&action.objective.contract);
+                let cargo = resources.objective_name(action.objective, replay.resource(action.objective))
+                    .unwrap_or(&action.objective.contract);
                 writeln!(output, "   {operation} · {} SCU · {cargo}", action.scu)?;
             }
         }
@@ -135,7 +136,7 @@ fn print_watch(path: &Path) -> io::Result<()> {
                 writeln!(output, "Journal inaccessible, nouvelle tentative en cours ({error}).")
             }
             Event::OversizedLine => writeln!(output, "Ligne trop longue ignorée."),
-            Event::QuantityUpdated(_, _) | Event::ContractAccepted { .. }
+            Event::QuantityUpdated(_, _) | Event::ResourceUpdated(_, _) | Event::ContractAccepted { .. }
                 | Event::ContractEnded(_) | Event::History(_) => Ok(()),
             Event::Objective(objective, location) => {
                 writeln!(

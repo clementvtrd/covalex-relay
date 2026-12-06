@@ -45,6 +45,12 @@ pub(super) struct Capture {
 }
 
 impl Capture {
+    pub fn localize(&mut self, board: &Board) {
+        for reading in &mut self.readings {
+            reading.cargo = board.french_resource(&reading.cargo).to_owned();
+        }
+    }
+
     pub fn import_plan(&self) -> io::Result<ImportPlan> {
         let invalid = || io::Error::other("Contrat incomplet ou déjà en cours de livraison. Affiche tous les objectifs d’un contrat de fret avant le premier retrait.");
         let title = self.title.as_deref().filter(|title| !normalized_title(title).is_empty()).ok_or_else(invalid)?;
@@ -151,7 +157,7 @@ impl Comparison {
         self.targets.get(self.objective?)
     }
 
-    pub fn content(&self) -> Vec<Line> {
+    pub fn content(&self, board: &Board) -> Vec<Line> {
         if self.historical {
             let mut lines = vec![Line::Lead("Contrat du journal".into(),
                 "Vérifie que le contrat est encore actif en jeu, puis clique sur + pour l’ajouter au suivi.".into())];
@@ -180,8 +186,14 @@ impl Comparison {
         } else if self.mission.is_none() {
             lines.push(Line::Detail("Choisis le contrat ouvert dans le mobiGlas, puis clique sur l’icône de capture à côté de la liste.".into()));
         }
-        if let Some((_, location)) = self.target() {
+        if let Some((objective, location)) = self.target() {
             lines.push(Line::Detail(format!("Lieu affiché · {}", location_label(location))));
+            let cargo = board.cargo_label(objective);
+            let cargo = board.quantity(objective).map_or_else(
+                || cargo.to_owned(),
+                |scu| format!("{cargo} · {scu} SCU"),
+            );
+            lines.push(Line::Detail(format!("Cargaison du contrat · {cargo}")));
         }
         if self.source.is_some() {
             lines.push(Line::Detail("Lecture de la capture en cours…".into()));
@@ -433,6 +445,9 @@ mod tests {
         assert_eq!(readings[0].operation, Operation::Pickup);
         assert_eq!(readings[1].cargo, "Quartz (Brut)");
         assert!(parse_readings(b"sortie non reconnue").is_err());
+        let mut capture = parse_readings(b"dropoff\tHUR-L1 Green Glade Station\t81\tCopper (Ore)\t0").unwrap();
+        capture.localize(&Board::default());
+        assert_eq!(capture.readings[0].cargo, "Cuivre (Brut)");
     }
 
     #[test]
@@ -450,6 +465,45 @@ mod tests {
         assert!(board.import_contract(capture.import_plan().unwrap()).is_none());
         let partial = b"title\tDirect freight\npickup\tEverus Harbor\t\t\t\ndropoff\tFaithful Dream Station\t93\tQuartz\t20\n";
         assert!(parse_readings(partial).unwrap().import_plan().is_err());
+    }
+
+    #[test]
+    fn all_tabs_use_translated_cargo_and_the_confirmed_location() {
+        use star_citizen_hauling::watch::Event;
+        let ini = "items_commodities_quartz_raw=Quartz (Brut)\n";
+        let resources = crate::resources::Resources::read(ini.as_bytes()).unwrap();
+        let mut board = Board::with_resources(resources);
+        let mut pickup = Objective {
+            timestamp: String::new(), mission_id: "mission".into(),
+            objective_id: "pickup_1".into(), contract: "HaulCargo_AToB_RawOre_Quartz_Stanton1_SupplyGrade".into(),
+            contract_definition_id: String::new(), operation: Operation::Pickup, zone_host_id: 1,
+            zone_session: 0, position: [1.0, 2.0, 3.0],
+        };
+        board.observe(Event::Objective(pickup.clone(), Location::Named("Everus Harbor".into())));
+        board.observe(Event::QuantityUpdated(("mission".into(), "pickup_1".into()), Some(93)));
+        pickup.objective_id = "dropoff_1".into();
+        pickup.operation = Operation::Dropoff;
+        board.observe(Event::Objective(pickup.clone(), Location::Unknown));
+        board.observe(Event::QuantityUpdated(("mission".into(), "dropoff_1".into()), Some(93)));
+        let capture = parse_readings(b"dropoff\tFaithful Dream Station\t93\tQuartz OCR\n").unwrap();
+        let mut comparison = Comparison {
+            mission: Some("mission".into()), missions: board.missions(), targets: board.targets("mission"),
+            objective: Some(0), readings: capture.readings, ..Comparison::default()
+        };
+        let name = comparison.place_choices().0.pop().unwrap();
+        assert!(comparison.content(&board).contains(&Line::Detail("Lieu affiché · Lieu inconnu".into())));
+        board.observe(Event::LocationUpdated(pickup, Location::Named(name.clone())));
+        comparison.targets = board.targets("mission");
+        assert!(comparison.content(&board).contains(&Line::Detail(format!("Lieu affiché · {name}"))));
+        assert!(comparison.content(&board).contains(&Line::Detail("Cargaison du contrat · Quartz (Brut) · 93 SCU".into())));
+        assert!(board.content().contains(&Line::Place(name.clone())));
+        assert!(board.content().iter().any(|line| matches!(line, Line::Objective(Operation::Dropoff, label, _) if label.contains("Quartz (Brut)"))));
+        for capacity in [None, std::num::NonZeroU32::new(120)] {
+            board.capacity = capacity;
+            let route = board.route_content();
+            assert!(route.iter().any(|line| matches!(line, Line::Stop(_, stop, _) if stop == &name)));
+            assert!(route.iter().any(|line| matches!(line, Line::Objective(Operation::Dropoff, label, _) if label.contains("Quartz (Brut)"))));
+        }
     }
 
     #[test]

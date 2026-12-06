@@ -33,6 +33,7 @@ pub(super) struct Board {
     completed: BTreeSet<ObjectiveKey>,
     ended: BTreeSet<String>,
     quantities: BTreeMap<ObjectiveKey, u32>,
+    objective_resources: BTreeMap<ObjectiveKey, String>,
     done_scu: BTreeMap<ObjectiveKey, u32>,
     imported: BTreeMap<String, (String, String)>,
     pub capacity: Option<NonZeroU32>,
@@ -44,6 +45,7 @@ impl Default for Board {
     fn default() -> Self {
         Self { status: "Ouverture du journal…".into(), objectives: BTreeMap::new(),
             completed: BTreeSet::new(), ended: BTreeSet::new(), quantities: BTreeMap::new(),
+            objective_resources: BTreeMap::new(),
             done_scu: BTreeMap::new(), imported: BTreeMap::new(),
             capacity: None, capacity_notice: None, resources: Default::default() }
     }
@@ -54,11 +56,15 @@ impl Board {
         Self { resources, capacity: crate::capacity::load(), ..Self::default() }
     }
 
-    fn cargo_label<'a>(&'a self, objective: &'a Objective) -> &'a str {
+    pub(super) fn french_resource<'a>(&'a self, label: &'a str) -> &'a str {
+        self.resources.french_label(label)
+    }
+
+    pub(super) fn cargo_label<'a>(&'a self, objective: &'a Objective) -> &'a str {
         if let Some((_, resource)) = self.imported.get(&objective.mission_id) {
             return resource;
         }
-        self.resources.name(&objective.contract)
+        self.resources.objective_name(objective, self.objective_resources.get(&key(objective)).map(String::as_str))
             .unwrap_or_else(|| objective.contract.strip_prefix("HaulCargo_").unwrap_or(&objective.contract))
     }
 
@@ -67,7 +73,7 @@ impl Board {
             let id = objective.mission_id.clone();
             let short: String = id.chars().take(8).collect();
             let contract = self.imported.get(&id).map_or_else(
-                || self.cargo_label(objective),
+                || self.resources.name(&objective.contract).unwrap_or_else(|| self.cargo_label(objective)),
                 |(title, _)| title,
             );
             (id, format!("[{short}] {contract}"))
@@ -131,6 +137,7 @@ impl Board {
                 self.objectives.retain(|(id, _), _| id != &mission);
                 self.completed.retain(|(id, _)| id != &mission);
                 self.quantities.retain(|(id, _), _| id != &mission);
+                self.objective_resources.retain(|(id, _), _| id != &mission);
                 self.done_scu.retain(|(id, _), _| id != &mission);
                 self.ended.insert(mission);
                 return self.objectives.len() != count;
@@ -143,6 +150,17 @@ impl Board {
                     self.quantities.insert(key, quantity);
                 } else {
                     self.quantities.remove(&key);
+                }
+                return true;
+            }
+            Event::ResourceUpdated(key, resource) => {
+                if self.ended.contains(&key.0) {
+                    return false;
+                }
+                if let Some(resource) = resource {
+                    self.objective_resources.insert(key, resource);
+                } else {
+                    self.objective_resources.remove(&key);
                 }
                 return true;
             }
@@ -406,6 +424,21 @@ mod tests {
             assert_eq!(lines.iter().filter(|line| matches!(line, Line::Objective(_, _, Some(id)) if id == "other")).count(), 2);
             assert!(!lines.iter().any(|line| matches!(line, Line::Objective(_, _, Some(id)) if id == "finished")));
         }
+    }
+
+    #[test]
+    fn mixed_dropoff_displays_only_the_resource_reported_for_that_objective() {
+        let mut board = Board::default();
+        let dropoff = Objective {
+            timestamp: String::new(), mission_id: "mixed".into(), objective_id: "dropoff_1".into(),
+            contract: "HaulCargo_SingleToMulti4_Processed_Mixed_PressIceProcFood_Stanton1_SmallGrade".into(),
+            contract_definition_id: String::new(), operation: Operation::Dropoff, zone_host_id: 1,
+            zone_session: 0, position: [1.0, 2.0, 3.0],
+        };
+        board.observe(Event::Objective(dropoff.clone(), Location::Named("HUR-L4".into())));
+        assert_eq!(board.cargo_label(&dropoff), "Ressource à identifier");
+        board.observe(Event::ResourceUpdated(key(&dropoff), Some("aliments transformés".into())));
+        assert!(board.content().contains(&Line::Objective(Operation::Dropoff, "Aliments transformés".into(), Some("mixed".into()))));
     }
 
     #[test]
