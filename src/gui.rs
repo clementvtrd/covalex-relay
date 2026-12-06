@@ -802,6 +802,7 @@ fn finish_ocr(window: Handle) {
                 if capture.matches_contract(&acceptance.title, &targets, &ui.board) {
                     matched = true;
                     let mission = acceptance.mission;
+                    capture.apply_quantities(&mission, &mut ui.board);
                     ui.latest_auto = Some(mission.clone());
                     ui.mission_readings.insert(mission.clone(), capture.readings);
                     if ui.view == View::Compare
@@ -825,12 +826,20 @@ fn finish_ocr(window: Handle) {
         } else if !std::mem::take(&mut ui.discard_manual_scan) {
             match result {
                 Ok(capture) => {
+                    let updated = ui.comparison.mission.as_ref().map_or(0, |mission| {
+                        capture.apply_quantities(mission, &mut ui.board)
+                    });
+                    matched = updated != 0;
                     if let Some(mission) = ui.comparison.mission.as_ref().filter(|_| source == Source::Game) {
                         ui.mission_readings.insert(mission.clone(), capture.readings.clone());
                     }
                     ui.comparison.readings = capture.readings;
                     ui.comparison.readings_for = ui.comparison.mission.clone();
-                    ui.comparison.notice = Some("Vérifie le contrat et le lieu proposé avant de confirmer.".into());
+                    ui.comparison.notice = Some(if updated > 0 {
+                        "Quantités OCR ajoutées · itinéraire recalculé.".into()
+                    } else {
+                        "Vérifie le contrat et le lieu proposé avant de confirmer.".into()
+                    });
                 }
                 Err(error) => ui.comparison.notice = Some(error.to_string()),
             }
@@ -916,12 +925,17 @@ fn confirm_location() {
     UI.with(|ui| {
         let mut ui = ui.borrow_mut();
         let Some(ui) = ui.as_mut() else { return; };
+        let updated = matches!(result, Ok(true)) || same;
+        let quantity_added = updated && ui.comparison.confirmed_quantity(&objective, name)
+            .is_some_and(|quantity| ui.board.remember_ocr_quantity(&objective, quantity));
         ui.comparison.notice = Some(match result {
             Ok(true) => {
                 ui.board.observe(Event::LocationUpdated(objective, Location::Named(name.into())));
                 ui.sync_comparison();
-                format!("Lieu confirmé · {name}")
+                if quantity_added { format!("Lieu et quantité confirmés · {name}") }
+                else { format!("Lieu confirmé · {name}") }
             }
+            Ok(false) if quantity_added => "Quantité ajoutée · itinéraire recalculé.".into(),
             Ok(false) if same => "Ce lieu correspond déjà à celui affiché.".into(),
             Ok(false) => "Choisis ou saisis le lieu à confirmer.".into(),
             Err(error) => format!("Correction impossible · {error}"),

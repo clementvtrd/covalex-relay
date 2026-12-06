@@ -45,6 +45,19 @@ pub(super) struct Capture {
 }
 
 impl Capture {
+    pub fn apply_quantities(&self, mission: &str, board: &mut Board) -> usize {
+        let targets = board.targets(mission);
+        targets.iter().filter(|(objective, location)| {
+            let Location::Named(name) = location else { return false; };
+            let matching = targets.iter().filter(|(other, other_location)| {
+                other.operation == objective.operation
+                    && matches!(other_location, Location::Named(place) if normalized_title(place) == normalized_title(name))
+            }).count();
+            matching == 1 && quantity_for(&self.readings, objective.operation, name)
+                .is_some_and(|quantity| board.remember_ocr_quantity(objective, quantity))
+        }).count()
+    }
+
     pub fn localize(&mut self, board: &Board) {
         for reading in &mut self.readings {
             reading.cargo = board.french_resource(&reading.cargo).to_owned();
@@ -111,6 +124,16 @@ impl Capture {
     }
 }
 
+fn quantity_for(readings: &[Reading], operation: Operation, name: &str) -> Option<u32> {
+    let name = normalized_title(name);
+    if name.is_empty() { return None; }
+    let mut matching = readings.iter().filter(|reading| {
+        reading.operation == operation && normalized_title(&reading.name) == name
+    });
+    let quantity = matching.next()?.scu.filter(|&quantity| quantity > 0)?;
+    matching.next().is_none().then_some(quantity)
+}
+
 pub(super) struct ImportPlan {
     pub title: String,
     pub resource: String,
@@ -153,6 +176,19 @@ pub(super) struct Comparison {
 }
 
 impl Comparison {
+    pub fn confirmed_quantity(&self, objective: &Objective, name: &str) -> Option<u32> {
+        if self.readings_for.as_ref() != Some(&objective.mission_id) {
+            return None;
+        }
+        if self.targets.iter().any(|(other, location)| {
+            other.objective_id != objective.objective_id && other.operation == objective.operation
+                && matches!(location, Location::Named(place) if normalized_title(place) == normalized_title(name))
+        }) {
+            return None;
+        }
+        quantity_for(&self.readings, objective.operation, name)
+    }
+
     pub fn target(&self) -> Option<&Target> {
         self.targets.get(self.objective?)
     }
@@ -448,6 +484,39 @@ mod tests {
         let mut capture = parse_readings(b"dropoff\tHUR-L1 Green Glade Station\t81\tCopper (Ore)\t0").unwrap();
         capture.localize(&Board::default());
         assert_eq!(capture.readings[0].cargo, "Cuivre (Brut)");
+    }
+
+    #[test]
+    fn rescan_moves_a_direct_contract_into_the_capacity_route() {
+        use star_citizen_hauling::watch::Event;
+        let mut board = Board::default();
+        board.capacity = std::num::NonZeroU32::new(120);
+        for (operation, id, place) in [
+            (Operation::Pickup, "pickup_1", "Everus Harbor"),
+            (Operation::Dropoff, "dropoff_1", "HUR-L1 Green Glade Station"),
+        ] {
+            board.observe(Event::Objective(Objective {
+                timestamp: String::new(), mission_id: "copper".into(), objective_id: id.into(),
+                contract: "HaulCargo_AToB_RawOre_Copper_Stanton1_SupplyGrade".into(),
+                contract_definition_id: String::new(), operation, zone_host_id: 1,
+                zone_session: 0, position: [1.0, 2.0, 3.0],
+            }, Location::Named(place.into())));
+        }
+        assert!(board.route_content().contains(&Line::Place("Objectifs à planifier".into())));
+        let wrong = parse_readings(b"dropoff\tPort Tressler\t81\tCopper (Ore)\t0").unwrap();
+        assert_eq!(wrong.apply_quantities("copper", &mut board), 0);
+        let capture = parse_readings(b"dropoff\tHUR-L1 Green Glade Station\t81\tCopper (Ore)\t0").unwrap();
+        assert_eq!(capture.apply_quantities("copper", &mut board), 1);
+        let route = board.route_content();
+        assert!(!route.contains(&Line::Place("Objectifs à planifier".into())));
+        let stops: Vec<_> = route.iter().filter_map(|line| match line {
+            Line::Stop(_, name, _) => Some(name.as_str()),
+            _ => None,
+        }).collect();
+        assert_eq!(stops, ["Everus Harbor", "HUR-L1 Green Glade Station"]);
+        board.observe(Event::QuantityUpdated(("copper".into(), "dropoff_1".into()), Some(80)));
+        assert_eq!(capture.apply_quantities("copper", &mut board), 0);
+        assert_eq!(board.quantity(&board.targets("copper")[0].0), Some(80));
     }
 
     #[test]
