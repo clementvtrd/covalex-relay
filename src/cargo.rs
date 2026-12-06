@@ -31,6 +31,7 @@ pub struct CargoStop<'a> {
 pub struct CargoPlan<'a> {
     pub stops: Vec<CargoStop<'a>>,
     pub waiting_contracts: usize,
+    pub waiting_missions: Vec<&'a str>,
     pub onboard: BTreeMap<&'a str, u32>,
     pub blocked: bool,
     pub limited: bool,
@@ -99,11 +100,6 @@ fn side_total(items: &[CargoInput<'_>], operation: Operation) -> Option<u32> {
 }
 
 fn quantities(items: &mut [CargoInput<'_>]) -> bool {
-    if items.iter().any(|item| item.objective.contract.contains("_Mixed_")
-        || item.objective.contract.contains("_Interstellar_"))
-    {
-        return false;
-    }
     let pickups = side_total(items, Operation::Pickup);
     let dropoffs = side_total(items, Operation::Dropoff);
     for (operation, total) in [(Operation::Pickup, dropoffs), (Operation::Dropoff, pickups)] {
@@ -138,8 +134,15 @@ pub fn plan<'a>(items: impl IntoIterator<Item = CargoInput<'a>>, capacity: NonZe
         if items.iter().all(|item| item.completed) {
             continue;
         }
-        if !quantities(&mut items) {
+        let mixed = items.iter().any(|item| item.objective.contract.contains("_Mixed_"));
+        let unsupported = items.iter().any(|item| item.objective.contract.contains("_Interstellar_"));
+        let mixed_fits_whole = !mixed || (
+            items.iter().filter(|item| item.objective.operation == Operation::Pickup).count() == 1
+            && side_total(&items, Operation::Dropoff).is_some_and(|total| total <= capacity.get())
+        );
+        if unsupported || !mixed_fits_whole || !quantities(&mut items) {
             plan.waiting_contracts += 1;
+            plan.waiting_missions.push(mission_id);
             // A contract already touched may put an unquantified load in the hold.
             plan.blocked |= items.iter().any(|item| item.completed || item.done_scu != 0);
             continue;

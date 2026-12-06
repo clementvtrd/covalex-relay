@@ -38,7 +38,7 @@ By default, the planner minimizes the number of stops while putting each contrac
 
 Enter your ship's total capacity in **SCU max** and click the checkmark. The app saves the value in **.dev/soute-scu.txt**. Leave the field blank or enter zero to disable the limit. Check individual container sizes in the game.
 
-With a capacity set, the route shows how much to load or unload at each stop and how much cargo remains aboard. A load can be split into whole-SCU trips. Relay uses quantities from the log and fills in a missing quantity only when the other quantities determine it. Contracts with unclear quantities or commodity allocations stay pending. Clicking a stop records only the SCU planned for that visit.
+With a capacity set, the route shows how much to load or unload at each stop and how much cargo remains aboard. A load can be split into whole-SCU trips. A mixed contract with a single pickup can be planned as one load when all delivery quantities are known and the whole load fits. Relay fills in missing quantities only when the other quantities determine them. Objectives that still need planning remain visible under **Objectifs à planifier**. Clicking a planned stop records only the SCU for that visit.
 
 Contracts without a detected pickup or delivery stay pending. For unnamed locations, the planner groups matching coordinates within the same zone and session. Ambiguous locations stay separate. Routes with unidentified locations are marked as estimates. If the search reaches its computation limit, the proposed route may include extra stops.
 

@@ -335,6 +335,22 @@ impl Board {
             lines.push(Line::Detail(format!("Soute après cet arrêt · {}/{capacity} SCU", stop.load_after)));
             lines.push(Line::Gap);
         }
+        if !route.waiting_missions.is_empty() || (route.blocked && total == 0) {
+            lines.push(Line::Place("Objectifs à planifier".into()));
+            for (key, (objective, location)) in &self.objectives {
+                let waiting = route.waiting_missions.contains(&objective.mission_id.as_str());
+                if self.completed.contains(key) || !(waiting || (route.blocked && total == 0)) {
+                    continue;
+                }
+                let place = match location {
+                    Location::Named(name) => name.as_str(),
+                    Location::Ambiguous(_) => "Lieu ambigu",
+                    Location::Unknown => "Lieu inconnu",
+                };
+                lines.push(Line::Detail(place.into()));
+                lines.push(self.objective_line(objective));
+            }
+        }
         lines
     }
 
@@ -439,6 +455,23 @@ mod tests {
         assert_eq!(board.cargo_label(&dropoff), "Ressource à identifier");
         board.observe(Event::ResourceUpdated(key(&dropoff), Some("aliments transformés".into())));
         assert!(board.content().contains(&Line::Objective(Operation::Dropoff, "Aliments transformés".into(), Some("mixed".into()))));
+    }
+
+    #[test]
+    fn capacity_keeps_unquantified_objectives_visible_in_the_route() {
+        let mut board = Board { capacity: NonZeroU32::new(120), ..Board::default() };
+        for (index, operation, place) in [(1, Operation::Pickup, "A"), (2, Operation::Pickup, "B"), (3, Operation::Dropoff, "C")] {
+            board.observe(Event::Objective(Objective {
+                timestamp: String::new(), mission_id: "mission".into(), objective_id: index.to_string(),
+                contract: "HaulCargo_Multi4ToSingle_Waste_Waste_Stanton1_SmallGrade".into(),
+                contract_definition_id: String::new(), operation, zone_host_id: 1,
+                zone_session: 0, position: [1.0, 2.0, 3.0],
+            }, Location::Named(place.into())));
+        }
+        let route = board.route_content();
+        assert!(route.contains(&Line::Place("Objectifs à planifier".into())));
+        assert_eq!(route.iter().filter(|line| matches!(line, Line::Objective(_, label, _) if label == "Déchets")).count(), 3);
+        assert!(route.iter().all(|line| !matches!(line, Line::Stop(..))));
     }
 
     #[test]

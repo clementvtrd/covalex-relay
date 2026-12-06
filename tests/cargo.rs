@@ -57,6 +57,26 @@ fn holds_a_contract_with_multiple_unknown_pickups() {
 }
 
 #[test]
+fn plans_single_origin_mixed_cargo_as_one_pickup_when_the_hold_fits() {
+    let mut origin = objective("mixed", "pickup_0", Pickup);
+    origin.contract = "HaulCargo_SingleToMulti4_Processed_Mixed_PressIceProcFood_Stanton1_SmallGrade".into();
+    let mut first = origin.clone();
+    first.operation = Dropoff;
+    first.objective_id = "dropoff_0".into();
+    let mut second = first.clone();
+    second.objective_id = "dropoff_1".into();
+    let inputs = || [at(&origin, "A", None), at(&first, "B", Some(7)), at(&second, "C", Some(6))];
+    let route = plan(inputs(), NonZeroU32::new(13).unwrap());
+    assert_eq!(route.waiting_contracts, 0);
+    assert_eq!(route.stops[0].actions[0].scu, 13);
+    assert_eq!(route.stops[0].load_after, 13);
+    assert_eq!(route.stops[2].load_after, 0);
+    let too_small = plan(inputs(), NonZeroU32::new(12).unwrap());
+    assert_eq!(too_small.waiting_missions, ["mixed"]);
+    assert!(too_small.stops.is_empty());
+}
+
+#[test]
 fn keeps_small_loads_together_when_the_next_rotation_has_room() {
     let quartz_a = objective("quartz", "pickup_0", Pickup);
     let quartz_b = objective("quartz", "dropoff_0", Dropoff);
