@@ -31,6 +31,7 @@ pub(super) struct Board {
     pub status: String,
     objectives: BTreeMap<ObjectiveKey, (Objective, Location)>,
     completed: BTreeSet<ObjectiveKey>,
+    ended: BTreeSet<String>,
     quantities: BTreeMap<ObjectiveKey, u32>,
     done_scu: BTreeMap<ObjectiveKey, u32>,
     imported: BTreeMap<String, (String, String)>,
@@ -42,7 +43,7 @@ pub(super) struct Board {
 impl Default for Board {
     fn default() -> Self {
         Self { status: "Ouverture du journal…".into(), objectives: BTreeMap::new(),
-            completed: BTreeSet::new(), quantities: BTreeMap::new(),
+            completed: BTreeSet::new(), ended: BTreeSet::new(), quantities: BTreeMap::new(),
             done_scu: BTreeMap::new(), imported: BTreeMap::new(),
             capacity: None, capacity_notice: None, resources: Default::default() }
     }
@@ -124,8 +125,20 @@ impl Board {
             Event::Started | Event::Reopened => "En direct",
             Event::Reset => "En direct · journal réinitialisé",
             Event::Unavailable(_) => "Journal indisponible · reconnexion",
-            Event::OversizedLine | Event::ContractAccepted { .. } => return false,
+            Event::OversizedLine | Event::ContractAccepted { .. } | Event::History(_) => return false,
+            Event::ContractEnded(mission) => {
+                let count = self.objectives.len();
+                self.objectives.retain(|(id, _), _| id != &mission);
+                self.completed.retain(|(id, _)| id != &mission);
+                self.quantities.retain(|(id, _), _| id != &mission);
+                self.done_scu.retain(|(id, _), _| id != &mission);
+                self.ended.insert(mission);
+                return self.objectives.len() != count;
+            }
             Event::QuantityUpdated(key, quantity) => {
+                if self.ended.contains(&key.0) {
+                    return false;
+                }
                 if let Some(quantity) = quantity {
                     self.quantities.insert(key, quantity);
                 } else {
@@ -134,6 +147,9 @@ impl Board {
                 return true;
             }
             Event::Objective(objective, location) | Event::LocationUpdated(objective, location) => {
+                if self.ended.contains(&objective.mission_id) {
+                    return false;
+                }
                 let key = (objective.mission_id.clone(), objective.objective_id.clone());
                 self.objectives.insert(key, (objective, location));
                 return true;
@@ -360,6 +376,37 @@ fn count_label(count: usize, noun: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_event_removes_only_the_matching_contract_at_shared_stops() {
+        let mut board = Board { capacity: NonZeroU32::new(120), ..Board::default() };
+        let mut late = None;
+        for mission in ["finished", "other"] {
+            for (operation, id, place) in [(Operation::Pickup, "pickup_1", "Everus Harbor"), (Operation::Dropoff, "dropoff_1", "HUR-L4")] {
+                let objective = Objective {
+                    timestamp: String::new(), mission_id: mission.into(), objective_id: id.into(),
+                    contract: "HaulCargo_AToB_RawOre_Quartz_Stanton1_SupplyGrade".into(),
+                    contract_definition_id: String::new(), operation, zone_host_id: 1,
+                    zone_session: 0, position: [1.0, 2.0, 3.0],
+                };
+                let location = Location::Named(place.into());
+                if mission == "finished" {
+                    late = Some(Event::LocationUpdated(objective.clone(), location.clone()));
+                }
+                board.observe(Event::QuantityUpdated(key(&objective), Some(10)));
+                board.observe(Event::Objective(objective, location));
+            }
+        }
+        assert!(board.observe(Event::ContractEnded("finished".into())));
+        assert!(!board.observe(late.unwrap()));
+        assert_eq!(board.missions().len(), 1);
+        assert!(board.targets("finished").is_empty());
+        assert_eq!(board.targets("other").len(), 2);
+        for lines in [board.content(), board.route_content()] {
+            assert_eq!(lines.iter().filter(|line| matches!(line, Line::Objective(_, _, Some(id)) if id == "other")).count(), 2);
+            assert!(!lines.iter().any(|line| matches!(line, Line::Objective(_, _, Some(id)) if id == "finished")));
+        }
+    }
 
     #[test]
     fn groups_across_contracts_and_moves_updated_objectives() {

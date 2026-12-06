@@ -135,7 +135,8 @@ fn print_watch(path: &Path) -> io::Result<()> {
                 writeln!(output, "Journal inaccessible, nouvelle tentative en cours ({error}).")
             }
             Event::OversizedLine => writeln!(output, "Ligne trop longue ignorée."),
-            Event::QuantityUpdated(_, _) | Event::ContractAccepted { .. } => Ok(()),
+            Event::QuantityUpdated(_, _) | Event::ContractAccepted { .. }
+                | Event::ContractEnded(_) | Event::History(_) => Ok(()),
             Event::Objective(objective, location) => {
                 writeln!(
                     output,

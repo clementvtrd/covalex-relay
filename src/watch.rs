@@ -27,7 +27,40 @@ pub enum Event {
     LocationUpdated(Objective, Location),
     QuantityUpdated((String, String), Option<u32>),
     ContractAccepted { mission: String, title: String },
+    History(Vec<HistoricalContract>),
+    ContractEnded(String),
     OversizedLine,
+}
+
+#[derive(Debug)]
+pub struct HistoricalContract {
+    pub mission: String,
+    pub title: Option<String>,
+    pub objectives: Vec<RecordedObjective>,
+}
+
+#[derive(Debug)]
+pub struct RecordedObjective {
+    pub objective: Objective,
+    pub location: Location,
+    pub quantity: Option<u32>,
+}
+
+fn recent_contracts(history: &crate::replay::Replay) -> Vec<HistoricalContract> {
+    history.missions.iter().rev().filter_map(|objectives| {
+        let mission = &objectives.first()?.mission_id;
+        if history.ended.contains(mission) {
+            return None;
+        }
+        Some(HistoricalContract {
+            mission: mission.clone(),
+            title: history.titles.get(mission).cloned(),
+            objectives: objectives.iter().map(|objective| RecordedObjective {
+                objective: objective.clone(), location: history.location(objective),
+                quantity: history.quantity(objective),
+            }).collect(),
+        })
+    }).collect()
 }
 
 #[derive(Default)]
@@ -41,9 +74,10 @@ struct Tail {
     skip_partial: bool,
     seen: HashSet<(String, String)>,
     places: Places,
-    displayed: Vec<(Objective, Location, Option<u32>)>,
+    displayed: Vec<RecordedObjective>,
     observed_missions: HashSet<String>,
     announced: HashSet<String>,
+    ended: HashSet<String>,
     pending_acceptance: HashMap<String, (Instant, String)>,
 }
 
@@ -96,7 +130,12 @@ impl Tail {
             read_or_retry!(file.seek(SeekFrom::Start(length - size as u64)));
             read_or_retry!(file.read_exact(&mut anchor));
             read_or_retry!(file.seek(SeekFrom::Start(0)));
-            let history = read_or_retry!(read_lines(BufReader::new((&mut file).take(length)), false));
+            let mut history = read_or_retry!(read_lines(BufReader::new((&mut file).take(length)), false));
+            if let Ok(corrections) = read_corrections() {
+                history.places.set_corrections(corrections);
+            }
+            emit(Event::History(recent_contracts(&history)))?;
+            self.ended.extend(history.ended);
             self.places = history.places;
             self.offset = length;
             self.skip_partial = anchor.last().is_some_and(|byte| *byte != b'\n');
@@ -159,6 +198,9 @@ impl Tail {
     fn finish_line(&mut self, emit: &mut impl FnMut(Event) -> io::Result<()>) -> io::Result<()> {
         let evidence_changed = match self.lines.finish() {
             Line::Marker(mut objective) => {
+                if self.ended.contains(&objective.mission_id) {
+                    return Ok(());
+                }
                 let changed = self.places.add_marker(&mut objective);
                 let key = (objective.mission_id.clone(), objective.objective_id.clone());
                 let mission = key.0.clone();
@@ -169,7 +211,7 @@ impl Tail {
                     if quantity.is_some() {
                         emit(Event::QuantityUpdated(key, quantity))?;
                     }
-                    self.displayed.push((objective, location, quantity));
+                    self.displayed.push(RecordedObjective { objective, location, quantity });
                 }
                 self.observed_missions.insert(mission.clone());
                 if let Some((observed, title)) = self.pending_acceptance.remove(&mission) {
@@ -180,6 +222,9 @@ impl Tail {
                 changed
             }
             Line::Accepted { mission, title } => {
+                if self.ended.contains(&mission) {
+                    return Ok(());
+                }
                 if self.observed_missions.contains(&mission) {
                     self.announce(mission, title, emit)?;
                 } else {
@@ -189,6 +234,14 @@ impl Tail {
                 false
             }
             Line::Label(label) => self.places.add_label(label),
+            Line::Ended(mission) => {
+                self.pending_acceptance.remove(&mission);
+                self.displayed.retain(|record| record.objective.mission_id != mission);
+                if self.ended.insert(mission.clone()) {
+                    emit(Event::ContractEnded(mission))?;
+                }
+                false
+            }
             Line::JoinedUniverse => {
                 self.places.begin_session();
                 self.observed_missions.clear();
@@ -214,7 +267,7 @@ impl Tail {
     }
 
     fn refresh_locations(&mut self, emit: &mut impl FnMut(Event) -> io::Result<()>) -> io::Result<()> {
-        for (objective, previous, prior_quantity) in &mut self.displayed {
+        for RecordedObjective { objective, location: previous, quantity: prior_quantity } in &mut self.displayed {
             let location = self.places.resolve(objective);
             if *previous != location {
                 emit(Event::LocationUpdated(objective.clone(), location.clone()))?;
@@ -235,6 +288,22 @@ impl Tail {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_excludes_terminal_contracts_and_orders_remaining_most_recent_first() {
+        let marker = |mission: &str| format!(
+            "<2026-01-01T10:00:00.000Z> [Notice] <CLocalMissionPhaseMarker::CreateMarker> Creating objective marker: missionId [{mission}], generator name [Covalex_Hauling], contract [HaulCargo_Example], contractDefinitionId[example-definition], objectiveId [pickup_1], zoneHostId [42], position [x: 1, y: 2, z: 3]"
+        );
+        let log = [
+            marker("older"), marker("finished"), marker("abandoned"), marker("newer"),
+            "<EndMission> MissionId[finished] CompletionType[Complete] Reason[Mission Ended]".into(),
+            "<EndMission> MissionId[abandoned] CompletionType[Abandon]".into(),
+        ].join("\n");
+        let replay = crate::replay::read_lines(log.as_bytes(), true).unwrap();
+        let history = recent_contracts(&replay);
+        assert_eq!(history.iter().map(|item| item.mission.as_str()).collect::<Vec<_>>(), ["newer", "older"]);
+        assert_eq!(history[0].objectives.len(), 1);
+    }
 
     #[test]
     fn acceptance_requires_a_covalex_marker_for_the_same_mission() {
