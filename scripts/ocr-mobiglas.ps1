@@ -136,11 +136,12 @@ $observations = @(
     foreach ($match in [regex]::Matches($text, '(?i)\ballez\s+[a\u00e0\u00e5]\s+(?<lieu>[^:]+?)\s+pour\s+r[e\u00e9]cup[e\u00e9]rer\b')) {
         [pscustomobject]@{ Type = 'Retrait'; Lieu = ($match.Groups['lieu'].Value -replace '\s+', ' ').Trim() }
     }
-    foreach ($match in [regex]::Matches($text, '(?is)\blivrez\s+(?:[a\u00e0\u00e5]\s+)?(?<lieu>[^:]+?)\s*:\s*\d+\s*/\s*(?<scu>\d+)\s*SCU(?:\s+de\b)?\s*(?<cargo>.*?)(?=\r?\n[^\r\n]*\b(?:allez|livrez)\b|\z)')) {
+    foreach ($match in [regex]::Matches($text, '(?is)\blivrez\s+(?:[a\u00e0\u00e5]\s+)?(?<lieu>[^:]+?)\s*:\s*(?<delivered>\d+)\s*/\s*(?<scu>\d+)\s*SCU(?:\s+de\b)?\s*(?<cargo>.*?)(?=\r?\n[^\r\n]*\b(?:allez|livrez)\b|\z)')) {
         [pscustomobject]@{
             Type = "D$([char]0x00e9)p$([char]0x00f4)t"
             Lieu = ($match.Groups['lieu'].Value -replace '\s+', ' ').Trim()
             SCU = [int]$match.Groups['scu'].Value
+            Delivered = [int]$match.Groups['delivered'].Value
             Cargo = ($match.Groups['cargo'].Value -replace '\s+', ' ').Trim()
         }
     }
@@ -158,7 +159,7 @@ if ($PourInterface) {
     }
     foreach ($item in $observations) {
         $type = if ($item.Type -eq 'Retrait') { 'pickup' } else { 'dropoff' }
-        "$type`t$($item.Lieu)`t$($item.SCU)`t$($item.Cargo)"
+        "$type`t$($item.Lieu)`t$($item.SCU)`t$($item.Cargo)`t$($item.Delivered)"
     }
     return
 }

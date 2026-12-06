@@ -7,7 +7,7 @@ mod theme;
 mod tooltips;
 
 use self::{board::Board, controls::*};
-use self::comparison::{Capture, Comparison, Reading, Source, CLIPBOARD_BUTTON, CONFIRM_BUTTON, MISSION_COMBO, OBJECTIVE_COMBO, SCAN_BUTTON};
+use self::comparison::{Capture, Comparison, Reading, Source, CLIPBOARD_BUTTON, CONFIRM_BUTTON, IMPORT_BUTTON, MISSION_COMBO, OBJECTIVE_COMBO, SCAN_BUTTON};
 use self::theme::Theme;
 use star_citizen_hauling::{parser::Operation, places::{save_location_correction, Location}, watch::{follow, Event}};
 use std::cell::RefCell;
@@ -75,6 +75,7 @@ impl Ui {
     }
 
     fn select_mission(&mut self, mission: Option<String>) {
+        self.comparison.import = None;
         self.comparison.targets = mission.as_deref().map_or_else(Vec::new, |id| self.board.targets(id));
         self.comparison.objective = (self.comparison.targets.len() == 1).then_some(0);
         self.comparison.mission = mission;
@@ -273,6 +274,7 @@ fn install_controls(window: Handle, events: Receiver<io::Result<Event>>, theme: 
         (toggle, "Activer ou désactiver le premier plan"), (minimize, "Réduire"), (close, "Fermer"),
         (form.scan, comparison::SCAN_LABEL), (form.clipboard, comparison::CLIPBOARD_LABEL),
         (form.confirm, "Confirmer le lieu"),
+        (form.import, comparison::IMPORT_LABEL),
         (capacity_input, "Capacité totale de la soute en SCU"),
         (capacity_button, "Appliquer la capacité (vide ou 0 pour désactiver)"),
     ]);
@@ -411,6 +413,10 @@ unsafe extern "system" fn window_proc(window: Handle, message: u32, wparam: usiz
             start_ocr(window, Source::Game);
             0
         }
+        WM_COMMAND if wparam == IMPORT_BUTTON => {
+            import_contract(window);
+            0
+        }
         WM_COMMAND if wparam == CAPACITY_BUTTON => {
             apply_capacity();
             0
@@ -429,7 +435,7 @@ unsafe extern "system" fn window_proc(window: Handle, message: u32, wparam: usiz
             theme::paint_combo(&*(lparam as *const theme::DrawItem));
             1
         }
-        WM_DRAWITEM if [TOPMOST_BUTTON, MINIMIZE_BUTTON, CLOSE_BUTTON, OBJECTIVES_BUTTON, ROUTE_BUTTON, COMPARE_BUTTON, SCAN_BUTTON, CLIPBOARD_BUTTON, CONFIRM_BUTTON, CAPACITY_BUTTON].contains(&wparam) => {
+        WM_DRAWITEM if [TOPMOST_BUTTON, MINIMIZE_BUTTON, CLOSE_BUTTON, OBJECTIVES_BUTTON, ROUTE_BUTTON, COMPARE_BUTTON, SCAN_BUTTON, CLIPBOARD_BUTTON, CONFIRM_BUTTON, IMPORT_BUTTON, CAPACITY_BUTTON].contains(&wparam) => {
             let (icon, kind) = UI.with(|ui| {
                 use theme::Icon;
                 let ui = ui.borrow();
@@ -446,6 +452,8 @@ unsafe extern "system" fn window_proc(window: Handle, message: u32, wparam: usiz
                     COMPARE_BUTTON => (Icon::Compare, theme::Button::Tab(view == View::Compare)),
                     SCAN_BUTTON => (Icon::Capture, theme::Button::Secondary),
                     CLIPBOARD_BUTTON => (Icon::Clipboard, theme::Button::Secondary),
+                    IMPORT_BUTTON if ui.as_ref().is_some_and(|ui| ui.comparison.import.is_some()) => (Icon::Confirm, theme::Button::Primary),
+                    IMPORT_BUTTON => (Icon::Import, theme::Button::Secondary),
                     _ => (Icon::Confirm, theme::Button::Primary),
                 }
             });
@@ -532,7 +540,7 @@ mod tests {
         let list = UI.with(|ui| {
             let ui = ui.borrow();
             let ui = ui.as_ref().unwrap();
-            assert_eq!(ui._tooltips.as_ref().unwrap().count(), 11);
+            assert_eq!(ui._tooltips.as_ref().unwrap().count(), 12);
             ui.list
         });
         const EM_SETBKGNDCOLOR: u32 = 0x0443;
@@ -597,6 +605,7 @@ fn switch_view(window: Handle, view: View) {
             return None;
         }
         ui.view = view;
+        ui.comparison.import = None;
         if view == View::Compare {
             ui.comparison.missions = ui.board.missions();
             if let Some(mission) = ui.latest_auto.clone().filter(|_| ui.comparison.mission.is_none()) {
@@ -693,8 +702,11 @@ fn start_ocr(window: Handle, source: Source) {
             || (source == Source::Game && ui.comparison.mission.is_none()) {
             return None;
         } else {
-            ui.comparison.readings.clear();
-            ui.comparison.readings_for = None;
+            ui.comparison.import = None;
+            if source != Source::Import {
+                ui.comparison.readings.clear();
+                ui.comparison.readings_for = None;
+            }
             ui.comparison.notice = None;
         }
         ui.comparison.source = Some(source);
@@ -717,7 +729,7 @@ fn start_ocr(window: Handle, source: Source) {
         if source == Source::Automatic {
             std::thread::sleep(Duration::from_millis(180));
         }
-        let result = comparison::read_capture(source, source == Source::Automatic || expected_title.is_some())
+        let result = comparison::read_capture(source, matches!(source, Source::Automatic | Source::Import) || expected_title.is_some())
             .and_then(|capture| {
                 if expected_title.as_ref().is_some_and(|title| !capture.has_title(title)) {
                     return Err(io::Error::other("Titre non reconnu pour ce contrat · ouvre le contrat sélectionné dans le mobiGlas, puis relance la capture."));
@@ -774,6 +786,12 @@ fn finish_ocr(window: Handle) {
                     }
                 }
             }
+        } else if source == Source::Import {
+            match result.and_then(|capture| capture.import_plan()) {
+                Ok(plan) if ui.view == View::Compare => ui.comparison.import = Some(plan),
+                Ok(_) => {}
+                Err(error) => ui.comparison.notice = Some(error.to_string()),
+            }
         } else {
             match result {
                 Ok(capture) => {
@@ -803,18 +821,44 @@ fn finish_ocr(window: Handle) {
     }
 }
 
+fn import_contract(window: Handle) {
+    let confirmed = UI.with(|ui| {
+        let mut ui = ui.borrow_mut();
+        let Some(ui) = ui.as_mut().filter(|ui| ui.view == View::Compare && ui.comparison.source.is_none()) else { return false; };
+        let Some(plan) = ui.comparison.import.take() else { return false; };
+        let title = plan.title.clone();
+        ui.comparison.notice = Some(if let Some(mission) = ui.board.import_contract(plan) {
+            ui.mission_titles.insert(mission.clone(), title);
+            ui.comparison.missions = ui.board.missions();
+            ui.select_mission(Some(mission));
+            "Contrat importé · retrouve ses arrêts dans Objectifs et Itinéraire.".into()
+        } else {
+            "Un contrat avec les mêmes objectifs et la même cargaison est déjà affiché.".into()
+        });
+        true
+    });
+    if confirmed {
+        render_comparison(false);
+    } else {
+        start_ocr(window, Source::Import);
+    }
+}
+
 fn confirm_location() {
     let target = UI.with(|ui| {
         let ui = ui.borrow();
         let ui = ui.as_ref().filter(|ui| ui.view == View::Compare && ui.comparison.source.is_none())?;
-        Some((ui.form.place, ui.comparison.target()?.clone()))
+        let target = ui.comparison.target()?;
+        Some((ui.form.place, target.clone(), ui.board.is_imported(&target.0)))
     });
-    let Some((entry, (objective, current))) = target else { return; };
+    let Some((entry, (objective, current), imported)) = target else { return; };
     let text = get_text(entry);
     let name = text.trim();
     let same = matches!(current, Location::Named(ref value) if value == name);
     let result = if name.is_empty() || same {
         Ok(false)
+    } else if imported {
+        Ok(true)
     } else {
         save_location_correction(&objective, name).map(|()| true)
     };
@@ -844,6 +888,7 @@ fn render_comparison(preserve_entry: bool) {
     if let Some((list, controls, form, lines)) = rendering {
         let draft = preserve_entry.then(|| get_text(controls.place));
         controls.render(form);
+        unsafe { theme::InvalidateRect(controls.import, null(), 0) };
         if let Some(draft) = draft.filter(|text| !text.is_empty()) {
             set_text(controls.place, &draft);
         }
