@@ -41,7 +41,8 @@ pub(super) struct Board {
 impl Default for Board {
     fn default() -> Self {
         Self { status: "Ouverture du journal…".into(), objectives: BTreeMap::new(),
-            completed: BTreeSet::new(), quantities: BTreeMap::new(), done_scu: BTreeMap::new(),
+            completed: BTreeSet::new(), quantities: BTreeMap::new(),
+            done_scu: BTreeMap::new(),
             capacity: None, capacity_notice: None, resources: Default::default() }
     }
 }

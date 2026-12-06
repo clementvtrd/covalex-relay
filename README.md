@@ -42,7 +42,7 @@ Contracts without a detected pickup or delivery stay pending. For unnamed locati
 
 When Relay detects a Covalex contract acceptance in the log, it tries to read the visible title and objectives in the background. Matching results appear under **Comparer** (Compare). If the panel is missing, for example when accepting a shared contract invitation, or the capture cannot be tied to the contract, log tracking continues.
 
-For a manual scan, open the contract in the mobiGlas and keep **Objectifs principaux** (Main objectives) visible. Opening **Comparer** starts a scan when an automatic result is unavailable. The overlay briefly hides during direct capture. Use **Capturer le jeu** (Capture the game) to scan again after switching contracts.
+To rescan a contract, open it in the mobiGlas with **Objectifs principaux** (Main objectives) visible. Select the same contract under **Comparer** (Compare), then click the capture icon in the toolbar. The overlay briefly hides during capture. If Relay knows the contract title, it checks that title against the capture.
 
 If direct capture has trouble finding the panel, select the objectives area with **Windows + Shift + S**, then click **Image copiée** (Clipboard image). Keep the game visible in windowed or borderless mode for direct capture.
 

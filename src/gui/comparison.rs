@@ -1,4 +1,4 @@
-use super::{board::Line, controls::*};
+use super::{board::{Board, Line}, controls::*};
 use star_citizen_hauling::{parser::{Objective, Operation}, places::Location};
 use std::{
     io::{self, Read}, os::windows::process::CommandExt, path::Path, process::{Command, Stdio},
@@ -11,7 +11,7 @@ pub(super) const SCAN_BUTTON: usize = 108;
 pub(super) const PLACE_COMBO: usize = 109;
 pub(super) const CONFIRM_BUTTON: usize = 110;
 pub(super) const CLIPBOARD_BUTTON: usize = 112;
-pub(super) const SCAN_LABEL: &str = "Capturer le jeu";
+pub(super) const SCAN_LABEL: &str = "Rescanner le contrat sélectionné";
 pub(super) const CLIPBOARD_LABEL: &str = "Image copiée";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -41,9 +41,13 @@ pub(super) struct Capture {
 }
 
 impl Capture {
-    pub fn matches_contract(&self, accepted_title: &str, targets: &[Target], board: &super::board::Board) -> bool {
-        let expected = normalized_title(accepted_title);
-        if expected.is_empty() || self.title.as_deref().map(normalized_title).as_deref() != Some(&expected) {
+    pub fn has_title(&self, expected: &str) -> bool {
+        let expected = normalized_title(expected);
+        !expected.is_empty() && self.title.as_deref().map(normalized_title).as_deref() == Some(&expected)
+    }
+
+    pub fn matches_contract(&self, accepted_title: &str, targets: &[Target], board: &Board) -> bool {
+        if !self.has_title(accepted_title) {
             return false;
         }
         if [Operation::Pickup, Operation::Dropoff].into_iter().any(|operation| {
@@ -111,7 +115,7 @@ impl Comparison {
         if self.missions.is_empty() {
             lines.push(Line::Detail("Accepte un contrat pour pouvoir le comparer.".into()));
         } else if self.mission.is_none() {
-            lines.push(Line::Detail("Choisis le contrat ouvert dans le mobiGlas.".into()));
+            lines.push(Line::Detail("Choisis le contrat ouvert dans le mobiGlas, puis clique sur l’icône de capture.".into()));
         }
         if let Some((_, location)) = self.target() {
             lines.push(Line::Detail(format!("Lieu affiché · {}", location_label(location))));
@@ -261,7 +265,7 @@ impl Controls {
             SendMessageW(self.place, CB_SETCUEBANNER, 0, wide("Lieu vérifié à saisir ou choisir").as_ptr() as isize);
             EnableWindow(self.mission, i32::from(!form.busy && form.missions.len() > 1));
             EnableWindow(self.objective, i32::from(!form.busy && form.objectives.len() > 1));
-            EnableWindow(self.scan, i32::from(!form.busy));
+            EnableWindow(self.scan, i32::from(!form.busy && form.selected_mission != 0));
             EnableWindow(self.clipboard, i32::from(!form.busy));
             EnableWindow(self.place, i32::from(!form.busy && form.selected_objective != 0));
             EnableWindow(self.confirm, i32::from(!form.busy && form.selected_objective != 0));
@@ -269,7 +273,7 @@ impl Controls {
     }
 }
 
-pub(super) fn read_capture(source: Source) -> io::Result<Capture> {
+pub(super) fn read_capture(source: Source, include_title: bool) -> io::Result<Capture> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let system = std::env::var_os("SystemRoot").ok_or_else(|| {
         io::Error::new(io::ErrorKind::NotFound, "Le dossier système Windows est introuvable.")
@@ -289,7 +293,7 @@ pub(super) fn read_capture(source: Source) -> io::Result<Capture> {
     if source.from_game() {
         command.arg("-CapturerJeu");
     }
-    if source == Source::Automatic {
+    if include_title {
         command.arg("-Acceptation");
     }
     // The overlay detaches its console, so the worker must own all standard handles.
