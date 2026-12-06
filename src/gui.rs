@@ -37,7 +37,8 @@ struct Ui {
     ocr_results: Receiver<io::Result<Capture>>,
     pending_scan: Option<Acceptance>,
     active_scan: Option<Acceptance>,
-    auto_readings: BTreeMap<String, Vec<Reading>>,
+    mission_readings: BTreeMap<String, Vec<Reading>>,
+    mission_titles: BTreeMap<String, String>,
     latest_auto: Option<String>,
     capture_hid_window: bool,
     board: Board,
@@ -78,7 +79,7 @@ impl Ui {
         self.comparison.objective = (self.comparison.targets.len() == 1).then_some(0);
         self.comparison.mission = mission;
         if let Some((id, readings)) = self.comparison.mission.as_ref().and_then(|id| {
-            self.auto_readings.get(id).map(|readings| (id, readings))
+            self.mission_readings.get(id).map(|readings| (id, readings))
         }) {
             self.comparison.readings = readings.clone();
             let mut dropoffs = self.comparison.targets.iter().enumerate()
@@ -87,10 +88,13 @@ impl Ui {
                 self.comparison.objective = Some(index);
             }
             self.comparison.readings_for = Some(id.clone());
-            self.comparison.notice = Some("Capture liée au contrat accepté · vérifie le lieu avant de confirmer.".into());
-        } else if self.comparison.readings_for.take().is_some() {
+            self.comparison.notice = Some("Lecture du contrat sélectionné · vérifie le lieu avant de confirmer.".into());
+        } else if self.comparison.readings_for.is_some() && self.comparison.readings_for != self.comparison.mission {
             self.comparison.readings.clear();
+            self.comparison.readings_for = None;
             self.comparison.notice = None;
+        } else if !self.comparison.readings.is_empty() {
+            self.comparison.readings_for = self.comparison.mission.clone();
         }
     }
 
@@ -283,7 +287,8 @@ fn install_controls(window: Handle, events: Receiver<io::Result<Event>>, theme: 
         stop_links: stop_links::StopLinks::default(),
         topmost: true, view: View::Objectives,
         comparison: Comparison::default(), form, ocr_sender, ocr_results,
-        pending_scan: None, active_scan: None, auto_readings: BTreeMap::new(),
+        pending_scan: None, active_scan: None, mission_readings: BTreeMap::new(),
+        mission_titles: BTreeMap::new(),
         latest_auto: None, capture_hid_window: false,
     }));
     let lines = UI.with(|ui| ui.borrow().as_ref().unwrap().content());
@@ -594,14 +599,14 @@ fn switch_view(window: Handle, view: View) {
         ui.view = view;
         if view == View::Compare {
             ui.comparison.missions = ui.board.missions();
-            if let Some(mission) = ui.latest_auto.clone() {
+            if let Some(mission) = ui.latest_auto.clone().filter(|_| ui.comparison.mission.is_none()) {
                 ui.select_mission(Some(mission));
             } else {
                 ui.sync_comparison();
             }
         }
         Some((ui.toolbar(), ui.list, ui.form, [ui.capacity_input, ui.capacity_button],
-            ui.comparison.readings_for.is_some(), ui.content()))
+            !ui.comparison.readings.is_empty(), ui.content()))
     });
     if let Some((toolbar, list, form, capacity_controls, has_capture, lines)) = update {
         let open = view == View::Compare;
@@ -684,7 +689,8 @@ fn start_ocr(window: Handle, source: Source) {
                 return None;
             }
             ui.active_scan = Some(acceptance);
-        } else if ui.view != View::Compare {
+        } else if ui.view != View::Compare
+            || (source == Source::Game && ui.comparison.mission.is_none()) {
             return None;
         } else {
             ui.comparison.readings.clear();
@@ -693,9 +699,14 @@ fn start_ocr(window: Handle, source: Source) {
         }
         ui.comparison.source = Some(source);
         ui.capture_hid_window = source.from_game() && visible;
-        Some((ui.ocr_sender.clone(), ui.capture_hid_window))
+        let expected_title = if source == Source::Game {
+            ui.comparison.mission.as_ref().and_then(|mission| ui.mission_titles.get(mission)).cloned()
+        } else {
+            None
+        };
+        Some((ui.ocr_sender.clone(), ui.capture_hid_window, expected_title))
     });
-    let Some((sender, hide)) = sender else { return; };
+    let Some((sender, hide, expected_title)) = sender else { return; };
     render_comparison(source == Source::Automatic);
     if hide {
         // Remove the overlay from the desktop pixels before the capture starts.
@@ -706,7 +717,14 @@ fn start_ocr(window: Handle, source: Source) {
         if source == Source::Automatic {
             std::thread::sleep(Duration::from_millis(180));
         }
-        if sender.send(comparison::read_capture(source)).is_ok() {
+        let result = comparison::read_capture(source, source == Source::Automatic || expected_title.is_some())
+            .and_then(|capture| {
+                if expected_title.as_ref().is_some_and(|title| !capture.has_title(title)) {
+                    return Err(io::Error::other("Titre non reconnu pour ce contrat · ouvre le contrat sélectionné dans le mobiGlas, puis relance la capture."));
+                }
+                Ok(capture)
+            });
+        if sender.send(result).is_ok() {
             // Post the completion to the owning UI thread.
             unsafe { PostMessageW(address as Handle, WM_OCR_RESULTS, 0, 0) };
         }
@@ -743,8 +761,9 @@ fn finish_ocr(window: Handle) {
                     matched = true;
                     let mission = acceptance.mission;
                     ui.latest_auto = Some(mission.clone());
-                    ui.auto_readings.insert(mission.clone(), capture.readings);
-                    if ui.view == View::Compare && ui.comparison.mission.as_ref() == Some(&mission)
+                    ui.mission_readings.insert(mission.clone(), capture.readings);
+                    if ui.view == View::Compare
+                        && ui.comparison.mission.as_ref().is_none_or(|selected| selected == &mission)
                         && ui.comparison.readings.is_empty()
                     {
                         let previous = ui.comparison.target().map(|(objective, _)| objective.objective_id.clone());
@@ -758,7 +777,11 @@ fn finish_ocr(window: Handle) {
         } else {
             match result {
                 Ok(capture) => {
+                    if let Some(mission) = ui.comparison.mission.as_ref().filter(|_| source == Source::Game) {
+                        ui.mission_readings.insert(mission.clone(), capture.readings.clone());
+                    }
                     ui.comparison.readings = capture.readings;
+                    ui.comparison.readings_for = ui.comparison.mission.clone();
                     ui.comparison.notice = Some("Vérifie le contrat et le lieu proposé avant de confirmer.".into());
                 }
                 Err(error) => ui.comparison.notice = Some(error.to_string()),
@@ -837,6 +860,7 @@ fn refresh(window: Handle) {
         for event in ui.events.try_iter() {
             match event {
                 Ok(Event::ContractAccepted { mission, title }) => {
+                    ui.mission_titles.insert(mission.clone(), title.clone());
                     ui.pending_scan = Some(Acceptance { mission, title, received: Instant::now() });
                 }
                 Ok(event) => changed |= ui.board.observe(event),
