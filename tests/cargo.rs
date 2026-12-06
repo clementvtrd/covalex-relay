@@ -86,4 +86,5 @@ fn reads_french_quantities_by_objective() {
     );
     let replay = read_log(Cursor::new(log)).unwrap();
     assert_eq!(replay.quantity(&replay.missions[0][0]), Some(104));
+    assert_eq!(replay.resource(&replay.missions[0][0]), Some("Quartz (Brut)"));
 }

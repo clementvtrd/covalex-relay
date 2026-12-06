@@ -24,6 +24,9 @@ impl Replay {
         self.places.quantity(objective)
     }
 
+    pub fn resource(&self, objective: &Objective) -> Option<&str> {
+        self.places.resource(objective)
+    }
 }
 
 pub fn read_log(reader: impl BufRead) -> io::Result<Replay> {

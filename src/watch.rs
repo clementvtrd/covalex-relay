@@ -26,6 +26,7 @@ pub enum Event {
     Objective(Objective, Location),
     LocationUpdated(Objective, Location),
     QuantityUpdated((String, String), Option<u32>),
+    ResourceUpdated((String, String), Option<String>),
     ContractAccepted { mission: String, title: String },
     History(Vec<HistoricalContract>),
     ContractEnded(String),
@@ -44,6 +45,7 @@ pub struct RecordedObjective {
     pub objective: Objective,
     pub location: Location,
     pub quantity: Option<u32>,
+    pub resource: Option<String>,
 }
 
 fn recent_contracts(history: &crate::replay::Replay) -> Vec<HistoricalContract> {
@@ -57,7 +59,7 @@ fn recent_contracts(history: &crate::replay::Replay) -> Vec<HistoricalContract> 
             title: history.titles.get(mission).cloned(),
             objectives: objectives.iter().map(|objective| RecordedObjective {
                 objective: objective.clone(), location: history.location(objective),
-                quantity: history.quantity(objective),
+                quantity: history.quantity(objective), resource: history.resource(objective).map(str::to_owned),
             }).collect(),
         })
     }).collect()
@@ -207,11 +209,15 @@ impl Tail {
                 if self.seen.insert(key.clone()) {
                     let location = self.places.resolve(&objective);
                     let quantity = self.places.quantity(&objective);
+                    let resource = self.places.resource(&objective).map(str::to_owned);
                     emit(Event::Objective(objective.clone(), location.clone()))?;
                     if quantity.is_some() {
-                        emit(Event::QuantityUpdated(key, quantity))?;
+                        emit(Event::QuantityUpdated(key.clone(), quantity))?;
                     }
-                    self.displayed.push(RecordedObjective { objective, location, quantity });
+                    if resource.is_some() {
+                        emit(Event::ResourceUpdated(key, resource.clone()))?;
+                    }
+                    self.displayed.push(RecordedObjective { objective, location, quantity, resource });
                 }
                 self.observed_missions.insert(mission.clone());
                 if let Some((observed, title)) = self.pending_acceptance.remove(&mission) {
@@ -267,7 +273,7 @@ impl Tail {
     }
 
     fn refresh_locations(&mut self, emit: &mut impl FnMut(Event) -> io::Result<()>) -> io::Result<()> {
-        for RecordedObjective { objective, location: previous, quantity: prior_quantity } in &mut self.displayed {
+        for RecordedObjective { objective, location: previous, quantity: prior_quantity, resource: prior_resource } in &mut self.displayed {
             let location = self.places.resolve(objective);
             if *previous != location {
                 emit(Event::LocationUpdated(objective.clone(), location.clone()))?;
@@ -279,6 +285,13 @@ impl Tail {
                     (objective.mission_id.clone(), objective.objective_id.clone()), quantity,
                 ))?;
                 *prior_quantity = quantity;
+            }
+            let resource = self.places.resource(objective);
+            if resource != prior_resource.as_deref() {
+                *prior_resource = resource.map(str::to_owned);
+                emit(Event::ResourceUpdated(
+                    (objective.mission_id.clone(), objective.objective_id.clone()), prior_resource.clone(),
+                ))?;
             }
         }
         Ok(())

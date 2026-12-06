@@ -16,6 +16,7 @@ pub(crate) struct PlaceLabel {
     key: ObjectiveKey,
     name: String,
     scu: Option<u32>,
+    resource: Option<String>,
 }
 
 pub(crate) fn objective_notification(line: &str) -> Option<(&str, &str, &str)> {
@@ -51,7 +52,10 @@ pub(crate) fn parse_label(line: &str) -> Option<PlaceLabel> {
         let total: u32 = total.trim().parse().ok()?;
         (total > 0 && done <= total).then_some(total)
     });
-    let (_, place) = cargo.rsplit_once(separator)?;
+    let (resource, place) = cargo.rsplit_once(separator)?;
+    let resource = resource.trim();
+    let resource = ["de ", "d’", "d'", "of "].iter()
+        .find_map(|prefix| resource.strip_prefix(prefix)).unwrap_or(resource).trim();
     let name = place.trim().trim_end_matches(':').trim();
     if name.is_empty() || mission.is_empty() {
         return None;
@@ -60,6 +64,7 @@ pub(crate) fn parse_label(line: &str) -> Option<PlaceLabel> {
         key: (mission.to_owned(), objective.to_owned()),
         name: name.to_owned(),
         scu,
+        resource: (!resource.is_empty()).then(|| resource.to_owned()),
     })
 }
 
@@ -118,6 +123,7 @@ pub(crate) struct Places {
     markers: HashMap<ObjectiveKey, (Zone, Position)>,
     labels: HashMap<ObjectiveKey, BTreeSet<String>>,
     quantities: HashMap<ObjectiveKey, BTreeSet<u32>>,
+    resources: HashMap<ObjectiveKey, BTreeSet<String>>,
     anchors: HashMap<Zone, Vec<(Position, String)>>,
     corrections: Corrections,
 }
@@ -169,13 +175,21 @@ impl Places {
         let quantity_added = label.scu.is_some_and(|scu| {
             self.quantities.entry(label.key.clone()).or_default().insert(scu)
         });
-        let inserted = self.labels.entry(label.key).or_default().insert(label.name) || quantity_added;
+        let resource_added = label.resource.is_some_and(|resource| {
+            self.resources.entry(label.key.clone()).or_default().insert(resource)
+        });
+        let inserted = self.labels.entry(label.key).or_default().insert(label.name) || quantity_added || resource_added;
         inserted && marker.is_some()
     }
 
     pub(crate) fn quantity(&self, objective: &Objective) -> Option<u32> {
         let values = self.quantities.get(&(objective.mission_id.clone(), objective.objective_id.clone()))?;
         (values.len() == 1).then(|| *values.first().unwrap())
+    }
+
+    pub(crate) fn resource(&self, objective: &Objective) -> Option<&str> {
+        let values = self.resources.get(&(objective.mission_id.clone(), objective.objective_id.clone()))?;
+        (values.len() == 1).then(|| values.first().unwrap().as_str())
     }
 
     pub(crate) fn resolve(&self, objective: &Objective) -> Location {

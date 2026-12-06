@@ -28,6 +28,8 @@ The [built-in catalog](src/catalog.rs) includes six locations from the **Stanton
 
 Relay looks for **data/Localization/french_(france)/global.ini** relative to the selected log's directory. It uses the French in-game commodity name, such as **Quartz (Brut)**, when the contract template identifies a specific commodity. For mixed cargo or a missing localization file, it displays the template name.
 
+When an English localization file is installed alongside the French file, Relay matches their commodity entries by game ID. This lets it resolve English labels from the log and OCR to their French equivalents. A small built-in table covers common English labels such as **Copper (Ore)** when the English file is unavailable.
+
 ### Route planning and cargo capacity
 
 **Itinéraire** (Route) shows stops in their proposed order. Hover over a stop to preview its removal. Click it to mark its planned operations as done and recalculate the remaining route.
@@ -48,7 +50,7 @@ To rescan a contract, open it in the mobiGlas with **Objectifs principaux** (Mai
 
 If direct capture has trouble finding the panel, select the objectives area with **Windows + Shift + S**, then click **Image copiée** (Clipboard image). Keep the game visible in windowed or borderless mode for direct capture.
 
-Select the objective, check the current location, and select or enter the correct name. Click **Confirmer le lieu** (Confirm location) to save the correction. If there are multiple pickups or deliveries, select the matching objective explicitly. **Retour** (Back) returns to the previous view.
+Select the objective and check its current location, commodity name, and quantity against the OCR results. Select or enter the correct location and click **Confirmer le lieu** (Confirm location) to save the correction. If there are multiple pickups or deliveries, select the matching objective explicitly. **Retour** (Back) returns to the previous view.
 
 Corrections are saved per objective in **.dev/lieux-confirmes.tsv**. The open overlay and route update automatically.
 

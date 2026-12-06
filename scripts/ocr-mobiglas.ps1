@@ -114,7 +114,7 @@ try {
         $bitmap = [System.Drawing.Bitmap]::new($source)
     }
 
-    $text = Read-MobiGlasBitmap $bitmap
+    $text = (Read-MobiGlasBitmap $bitmap) -replace '\b((?:ARC|CRU|HUR|MIC)-L)[Il]\b', '${1}1'
     if ($titleBitmap) {
         $title = (Read-MobiGlasBitmap $titleBitmap) -replace '\s+', ' '
     }
@@ -123,7 +123,7 @@ try {
     if ($bitmap) { $bitmap.Dispose() }
     $source.Dispose()
 }
-if ($CapturerJeu -and $text -notmatch '(?i)\bobjectifs\s+principaux\b') {
+if ($CapturerJeu -and $text -notmatch '(?i)\b(?:objectifs\s+principaux|(?:main|primary)\s+objectives)\b') {
     if ($PourInterface) {
         [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
         "error`tOuvre Objectifs principaux dans le mobiGlas ou utilise la capture manuelle."
@@ -133,10 +133,10 @@ if ($CapturerJeu -and $text -notmatch '(?i)\bobjectifs\s+principaux\b') {
 }
 
 $observations = @(
-    foreach ($match in [regex]::Matches($text, '(?i)\ballez\s+[a\u00e0\u00e5]\s+(?<lieu>[^:]+?)\s+pour\s+r[e\u00e9]cup[e\u00e9]rer\b')) {
+    foreach ($match in [regex]::Matches($text, '(?i)\b(?:allez\s+(?:[a\u00e0\u00e5]\s+)?(?<lieu>[^:]+?)\s+pour\s+r[e\u00e9]cup[e\u00e9]rer|go\s+to\s+(?<lieu>[^:]+?)\s+(?:to|and)\s+(?:collect|retrieve|pick\s+up))\b')) {
         [pscustomobject]@{ Type = 'Retrait'; Lieu = ($match.Groups['lieu'].Value -replace '\s+', ' ').Trim() }
     }
-    foreach ($match in [regex]::Matches($text, '(?is)\blivrez\s+(?:[a\u00e0\u00e5]\s+)?(?<lieu>[^:]+?)\s*:\s*(?<delivered>\d+)\s*/\s*(?<scu>\d+)\s*SCU(?:\s+de\b)?\s*(?<cargo>.*?)(?=\r?\n[^\r\n]*\b(?:allez|livrez)\b|\z)')) {
+    foreach ($match in [regex]::Matches($text, '(?is)\b(?:livrez|deliver)\s+(?:(?:[a\u00e0\u00e5]|to)\s+)?(?<lieu>[^:]+?)\s*:\s*(?<delivered>\d+)\s*/\s*(?<scu>\d+)\s*SCU(?:\s+(?:de|of)\b)?\s*(?<cargo>.*?)(?=\r?\n[^\r\n]*\b(?:allez|livrez|go\s+to|deliver)\b|\z)')) {
         [pscustomobject]@{
             Type = "D$([char]0x00e9)p$([char]0x00f4)t"
             Lieu = ($match.Groups['lieu'].Value -replace '\s+', ' ').Trim()

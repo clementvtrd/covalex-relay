@@ -69,7 +69,7 @@ impl Ui {
             lines.push(board::Line::Detail("Lecture du mobiGlas disponible dans Comparer.".into()));
         }
         lines.extend(match self.view {
-            View::Compare => self.comparison.content(),
+            View::Compare => self.comparison.content(&self.board),
             View::Route => self.board.route_content(),
             View::Objectives => self.board.content(),
         });
@@ -134,7 +134,7 @@ impl Ui {
         self.comparison.missions = self.board.missions();
         self.comparison.missions.extend(self.history.iter().filter_map(|entry| {
             let objective = &entry.objectives.first()?.objective;
-            let label = entry.title.as_deref().unwrap_or_else(|| objective.contract.as_str());
+            let label = entry.title.as_deref().unwrap_or_else(|| self.board.cargo_label(objective));
             let short: String = entry.mission.chars().take(8).collect();
             Some((entry.mission.clone(), format!("Journal · [{short}] {label}")))
         }).take(10));
@@ -790,7 +790,10 @@ fn finish_ocr(window: Handle) {
     let update = UI.with(|ui| {
         let mut ui = ui.borrow_mut();
         let ui = ui.as_mut()?;
-        let result = ui.ocr_results.try_recv().ok()?;
+        let result = ui.ocr_results.try_recv().ok()?.map(|mut capture| {
+            capture.localize(&ui.board);
+            capture
+        });
         let source = ui.comparison.source.take()?;
         let mut matched = false;
         if source == Source::Automatic {
@@ -862,7 +865,10 @@ fn import_contract(window: Handle) {
                 let key = (record.objective.mission_id.clone(), record.objective.objective_id.clone());
                 ui.board.observe(Event::Objective(record.objective, record.location));
                 if record.quantity.is_some() {
-                    ui.board.observe(Event::QuantityUpdated(key, record.quantity));
+                    ui.board.observe(Event::QuantityUpdated(key.clone(), record.quantity));
+                }
+                if record.resource.is_some() {
+                    ui.board.observe(Event::ResourceUpdated(key, record.resource));
                 }
             }
             ui.sync_missions();
