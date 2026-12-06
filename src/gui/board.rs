@@ -33,6 +33,7 @@ pub(super) struct Board {
     completed: BTreeSet<ObjectiveKey>,
     ended: BTreeSet<String>,
     quantities: BTreeMap<ObjectiveKey, u32>,
+    ocr_quantities: BTreeMap<ObjectiveKey, u32>,
     objective_resources: BTreeMap<ObjectiveKey, String>,
     done_scu: BTreeMap<ObjectiveKey, u32>,
     imported: BTreeMap<String, (String, String)>,
@@ -45,7 +46,7 @@ impl Default for Board {
     fn default() -> Self {
         Self { status: "Ouverture du journal…".into(), objectives: BTreeMap::new(),
             completed: BTreeSet::new(), ended: BTreeSet::new(), quantities: BTreeMap::new(),
-            objective_resources: BTreeMap::new(),
+            ocr_quantities: BTreeMap::new(), objective_resources: BTreeMap::new(),
             done_scu: BTreeMap::new(), imported: BTreeMap::new(),
             capacity: None, capacity_notice: None, resources: Default::default() }
     }
@@ -86,7 +87,19 @@ impl Board {
     }
 
     pub(super) fn quantity(&self, objective: &Objective) -> Option<u32> {
-        self.quantities.get(&key(objective)).copied()
+        let key = key(objective);
+        self.quantities.get(&key).or_else(|| self.ocr_quantities.get(&key)).copied()
+    }
+
+    pub(super) fn remember_ocr_quantity(&mut self, objective: &Objective, quantity: u32) -> bool {
+        let key = key(objective);
+        if self.objectives.contains_key(&key) && !self.quantities.contains_key(&key)
+            && self.ocr_quantities.get(&key) != Some(&quantity)
+        {
+            self.ocr_quantities.insert(key, quantity);
+            return true;
+        }
+        false
     }
 
     pub(super) fn is_imported(&self, objective: &Objective) -> bool {
@@ -137,6 +150,7 @@ impl Board {
                 self.objectives.retain(|(id, _), _| id != &mission);
                 self.completed.retain(|(id, _)| id != &mission);
                 self.quantities.retain(|(id, _), _| id != &mission);
+                self.ocr_quantities.retain(|(id, _), _| id != &mission);
                 self.objective_resources.retain(|(id, _), _| id != &mission);
                 self.done_scu.retain(|(id, _), _| id != &mission);
                 self.ended.insert(mission);
@@ -146,6 +160,7 @@ impl Board {
                 if self.ended.contains(&key.0) {
                     return false;
                 }
+                self.ocr_quantities.remove(&key);
                 if let Some(quantity) = quantity {
                     self.quantities.insert(key, quantity);
                 } else {
@@ -295,7 +310,7 @@ impl Board {
 
     fn cargo_plan(&self, capacity: NonZeroU32) -> CargoPlan<'_> {
         let inputs = self.objectives.iter().map(|(key, (objective, location))| CargoInput {
-            objective, location: location.clone(), quantity: self.quantities.get(key).copied(),
+            objective, location: location.clone(), quantity: self.quantity(objective),
             completed: self.completed.contains(key), done_scu: self.done_scu.get(key).copied().unwrap_or(0),
         });
         cargo::plan(inputs, capacity)
@@ -404,7 +419,7 @@ impl Board {
     }
 
     fn objective_line(&self, objective: &Objective) -> Line {
-        self.objective_with_scu(objective, self.quantities.get(&key(objective)).copied())
+        self.objective_with_scu(objective, self.quantity(objective))
     }
 
     fn objective_with_scu(&self, objective: &Objective, scu: Option<u32>) -> Line {

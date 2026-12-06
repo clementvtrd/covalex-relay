@@ -54,6 +54,8 @@ Select the objective and check its current location, commodity name, and quantit
 
 Corrections are saved per objective in **.dev/lieux-confirmes.tsv**. The open overlay and route update automatically.
 
+Relay uses OCR quantities for the current session when it can match the operation and location to a single objective. If you confirm a corrected location, Relay can also use its matching OCR quantity. Quantities recorded in the game log take precedence.
+
 ### Import a contract from the mobiGlas
 
 If you started Relay after accepting a contract, open the contract in the mobiGlas and keep all **Objectifs principaux** visible. In **Comparer**, click the **+** icon to scan it. Review the title, pickups, deliveries, and quantities, then click the same icon again to confirm. The contract appears in **Objectifs** and **Itinéraire** for the current Relay session.
