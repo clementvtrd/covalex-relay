@@ -12,7 +12,7 @@ pub(super) const PLACE_COMBO: usize = 109;
 pub(super) const CONFIRM_BUTTON: usize = 110;
 pub(super) const CLIPBOARD_BUTTON: usize = 112;
 pub(super) const IMPORT_BUTTON: usize = 116;
-pub(super) const IMPORT_LABEL: &str = "Importer un contrat depuis le mobiGlas";
+pub(super) const IMPORT_LABEL: &str = "Ajouter le contrat du journal ou importer depuis le mobiGlas";
 pub(super) const SCAN_LABEL: &str = "Rescanner le contrat sélectionné";
 pub(super) const CLIPBOARD_LABEL: &str = "Image copiée";
 
@@ -143,6 +143,7 @@ pub(super) struct Comparison {
     pub readings_for: Option<String>,
     pub notice: Option<String>,
     pub import: Option<ImportPlan>,
+    pub historical: bool,
 }
 
 impl Comparison {
@@ -151,6 +152,14 @@ impl Comparison {
     }
 
     pub fn content(&self) -> Vec<Line> {
+        if self.historical {
+            let mut lines = vec![Line::Lead("Contrat du journal".into(),
+                "Vérifie que le contrat est encore actif en jeu, puis clique sur + pour l’ajouter au suivi.".into())];
+            lines.extend(self.targets.iter().map(|(objective, location)| {
+                Line::Objective(objective.operation, location_label(location), None)
+            }));
+            return lines;
+        }
         if let Some(plan) = &self.import {
             let mut lines = vec![
                 Line::Lead(plan.title.clone(), "Vérifie tous les objectifs, puis clique de nouveau sur l’icône d’import pour ajouter le contrat.".into()),
@@ -220,7 +229,7 @@ impl Comparison {
             format!("{operation} {index} · {}", location_label(location))
         }));
         let (places, selected_place) = self.place_choices();
-        Form { missions, selected_mission, objectives, selected_objective: self.objective.map_or(0, |index| index + 1), places, selected_place, busy: self.source.is_some(), import_pending: self.import.is_some() }
+        Form { missions, selected_mission, objectives, selected_objective: self.objective.map_or(0, |index| index + 1), places, selected_place, busy: self.source.is_some(), import_pending: self.import.is_some(), historical: self.historical }
     }
 }
 
@@ -241,6 +250,7 @@ pub(super) struct Form {
     selected_place: Option<usize>,
     busy: bool,
     import_pending: bool,
+    historical: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -324,11 +334,11 @@ impl Controls {
             SendMessageW(self.place, CB_SETCUEBANNER, 0, wide("Lieu vérifié à saisir ou choisir").as_ptr() as isize);
             EnableWindow(self.mission, i32::from(!form.busy && form.missions.len() > 1));
             EnableWindow(self.objective, i32::from(!form.busy && form.objectives.len() > 1));
-            EnableWindow(self.scan, i32::from(!form.busy && form.selected_mission != 0));
-            EnableWindow(self.clipboard, i32::from(!form.busy));
+            EnableWindow(self.scan, i32::from(!form.busy && !form.historical && form.selected_mission != 0));
+            EnableWindow(self.clipboard, i32::from(!form.busy && !form.historical));
             EnableWindow(self.import, i32::from(!form.busy));
-            EnableWindow(self.place, i32::from(!form.busy && !form.import_pending && form.selected_objective != 0));
-            EnableWindow(self.confirm, i32::from(!form.busy && !form.import_pending && form.selected_objective != 0));
+            EnableWindow(self.place, i32::from(!form.busy && !form.historical && !form.import_pending && form.selected_objective != 0));
+            EnableWindow(self.confirm, i32::from(!form.busy && !form.historical && !form.import_pending && form.selected_objective != 0));
         }
     }
 }

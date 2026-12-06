@@ -9,7 +9,7 @@ mod tooltips;
 use self::{board::Board, controls::*};
 use self::comparison::{Capture, Comparison, Reading, Source, CLIPBOARD_BUTTON, CONFIRM_BUTTON, IMPORT_BUTTON, MISSION_COMBO, OBJECTIVE_COMBO, SCAN_BUTTON};
 use self::theme::Theme;
-use star_citizen_hauling::{parser::Operation, places::{save_location_correction, Location}, watch::{follow, Event}};
+use star_citizen_hauling::{parser::Operation, places::{save_location_correction, Location}, watch::{follow, Event, HistoricalContract}};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io;
@@ -39,8 +39,10 @@ struct Ui {
     active_scan: Option<Acceptance>,
     mission_readings: BTreeMap<String, Vec<Reading>>,
     mission_titles: BTreeMap<String, String>,
+    history: Vec<HistoricalContract>,
     latest_auto: Option<String>,
     capture_hid_window: bool,
+    discard_manual_scan: bool,
     board: Board,
     events: Receiver<io::Result<Event>>,
     topmost: bool,
@@ -76,7 +78,13 @@ impl Ui {
 
     fn select_mission(&mut self, mission: Option<String>) {
         self.comparison.import = None;
-        self.comparison.targets = mission.as_deref().map_or_else(Vec::new, |id| self.board.targets(id));
+        let historical = mission.as_ref().and_then(|id| self.history.iter().find(|entry| &entry.mission == id));
+        self.comparison.historical = historical.is_some();
+        self.comparison.targets = if let Some(entry) = historical {
+            entry.objectives.iter().map(|entry| (entry.objective.clone(), entry.location.clone())).collect()
+        } else {
+            mission.as_deref().map_or_else(Vec::new, |id| self.board.targets(id))
+        };
         self.comparison.objective = (self.comparison.targets.len() == 1).then_some(0);
         self.comparison.mission = mission;
         if let Some((id, readings)) = self.comparison.mission.as_ref().and_then(|id| {
@@ -104,16 +112,32 @@ impl Ui {
     }
 
     fn sync_comparison(&mut self) {
-        self.comparison.missions = self.board.missions();
+        self.sync_missions();
+        if self.comparison.historical {
+            if self.comparison.mission.as_ref().is_some_and(|id| self.history.iter().any(|entry| &entry.mission == id)) {
+                return;
+            }
+            self.select_mission(None);
+        }
         if let Some(mission) = &self.comparison.mission {
             let selected = self.comparison.target().map(|(objective, _)| objective.objective_id.clone());
             self.comparison.targets = self.board.targets(mission);
             self.comparison.objective = selected.and_then(|id| {
                 self.comparison.targets.iter().position(|(objective, _)| objective.objective_id == id)
             });
-        } else if self.comparison.missions.len() == 1 {
-            self.select_mission(Some(self.comparison.missions[0].0.clone()));
+        } else if let [(mission, _)] = self.board.missions().as_slice() {
+            self.select_mission(Some(mission.clone()));
         }
+    }
+
+    fn sync_missions(&mut self) {
+        self.comparison.missions = self.board.missions();
+        self.comparison.missions.extend(self.history.iter().filter_map(|entry| {
+            let objective = &entry.objectives.first()?.objective;
+            let label = entry.title.as_deref().unwrap_or_else(|| objective.contract.as_str());
+            let short: String = entry.mission.chars().take(8).collect();
+            Some((entry.mission.clone(), format!("Journal · [{short}] {label}")))
+        }).take(10));
     }
 }
 
@@ -291,7 +315,9 @@ fn install_controls(window: Handle, events: Receiver<io::Result<Event>>, theme: 
         comparison: Comparison::default(), form, ocr_sender, ocr_results,
         pending_scan: None, active_scan: None, mission_readings: BTreeMap::new(),
         mission_titles: BTreeMap::new(),
+        history: Vec::new(),
         latest_auto: None, capture_hid_window: false,
+        discard_manual_scan: false,
     }));
     let lines = UI.with(|ui| ui.borrow().as_ref().unwrap().content());
     render_list(list, &lines, true);
@@ -607,7 +633,7 @@ fn switch_view(window: Handle, view: View) {
         ui.view = view;
         ui.comparison.import = None;
         if view == View::Compare {
-            ui.comparison.missions = ui.board.missions();
+            ui.sync_missions();
             if let Some(mission) = ui.latest_auto.clone().filter(|_| ui.comparison.mission.is_none()) {
                 ui.select_mission(Some(mission));
             } else {
@@ -698,7 +724,7 @@ fn start_ocr(window: Handle, source: Source) {
                 return None;
             }
             ui.active_scan = Some(acceptance);
-        } else if ui.view != View::Compare
+        } else if ui.view != View::Compare || ui.comparison.historical
             || (source == Source::Game && ui.comparison.mission.is_none()) {
             return None;
         } else {
@@ -710,6 +736,7 @@ fn start_ocr(window: Handle, source: Source) {
             ui.comparison.notice = None;
         }
         ui.comparison.source = Some(source);
+        ui.discard_manual_scan = false;
         ui.capture_hid_window = source.from_game() && visible;
         let expected_title = if source == Source::Game {
             ui.comparison.mission.as_ref().and_then(|mission| ui.mission_titles.get(mission)).cloned()
@@ -792,7 +819,7 @@ fn finish_ocr(window: Handle) {
                 Ok(_) => {}
                 Err(error) => ui.comparison.notice = Some(error.to_string()),
             }
-        } else {
+        } else if !std::mem::take(&mut ui.discard_manual_scan) {
             match result {
                 Ok(capture) => {
                     if let Some(mission) = ui.comparison.mission.as_ref().filter(|_| source == Source::Game) {
@@ -825,11 +852,29 @@ fn import_contract(window: Handle) {
     let confirmed = UI.with(|ui| {
         let mut ui = ui.borrow_mut();
         let Some(ui) = ui.as_mut().filter(|ui| ui.view == View::Compare && ui.comparison.source.is_none()) else { return false; };
+        if ui.comparison.historical {
+            let Some(index) = ui.history.iter().position(|entry| Some(&entry.mission) == ui.comparison.mission.as_ref()) else { return false; };
+            let entry = ui.history.remove(index);
+            if let Some(title) = entry.title {
+                ui.mission_titles.insert(entry.mission.clone(), title);
+            }
+            for record in entry.objectives {
+                let key = (record.objective.mission_id.clone(), record.objective.objective_id.clone());
+                ui.board.observe(Event::Objective(record.objective, record.location));
+                if record.quantity.is_some() {
+                    ui.board.observe(Event::QuantityUpdated(key, record.quantity));
+                }
+            }
+            ui.sync_missions();
+            ui.select_mission(Some(entry.mission));
+            ui.comparison.notice = Some("Contrat du journal ajouté au suivi.".into());
+            return true;
+        }
         let Some(plan) = ui.comparison.import.take() else { return false; };
         let title = plan.title.clone();
         ui.comparison.notice = Some(if let Some(mission) = ui.board.import_contract(plan) {
             ui.mission_titles.insert(mission.clone(), title);
-            ui.comparison.missions = ui.board.missions();
+            ui.sync_missions();
             ui.select_mission(Some(mission));
             "Contrat importé · retrouve ses arrêts dans Objectifs et Itinéraire.".into()
         } else {
@@ -902,8 +947,39 @@ fn refresh(window: Handle) {
         let ui = storage.as_mut()?;
         let previous = ui.board.status_line();
         let mut changed = false;
-        for event in ui.events.try_iter() {
+        while let Ok(event) = ui.events.try_recv() {
             match event {
+                Ok(Event::History(recent)) => {
+                    ui.history = recent;
+                    changed = true;
+                }
+                Ok(Event::ContractEnded(mission)) => {
+                    let previous = ui.history.len();
+                    ui.history.retain(|entry| entry.mission != mission);
+                    changed |= ui.history.len() != previous;
+                    ui.mission_readings.remove(&mission);
+                    ui.mission_titles.remove(&mission);
+                    if ui.latest_auto.as_ref() == Some(&mission) {
+                        ui.latest_auto = None;
+                        changed = true;
+                    }
+                    if ui.pending_scan.as_ref().is_some_and(|scan| scan.mission == mission) {
+                        ui.pending_scan = None;
+                    }
+                    if ui.active_scan.as_ref().is_some_and(|scan| scan.mission == mission) {
+                        ui.active_scan = None;
+                    }
+                    if ui.comparison.mission.as_ref() == Some(&mission) {
+                        ui.discard_manual_scan = matches!(ui.comparison.source, Some(Source::Game | Source::Clipboard));
+                        ui.select_mission(None);
+                        changed = true;
+                    }
+                    changed |= ui.board.observe(Event::ContractEnded(mission));
+                }
+                Ok(Event::Objective(objective, location)) => {
+                    ui.history.retain(|entry| entry.mission != objective.mission_id);
+                    changed |= ui.board.observe(Event::Objective(objective, location));
+                }
                 Ok(Event::ContractAccepted { mission, title }) => {
                     ui.mission_titles.insert(mission.clone(), title.clone());
                     ui.pending_scan = Some(Acceptance { mission, title, received: Instant::now() });

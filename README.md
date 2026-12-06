@@ -18,6 +18,8 @@ A Windows overlay for Star Citizen's Covalex hauling contracts. It reads mission
 
 Hover over the toolbar icons to see their labels. Drag the Covalex Relay logo to move the window, or use the lower-right handle to resize it. Use **−** to minimize and **×** to close. The pin controls whether the window stays on top, which is enabled at launch. Pickups are shown in pale blue and deliveries in amber. Clicks in the transparent margins pass through to the game.
 
+When the log records a contract ending, Relay removes that contract's objectives from the active views. Other contracts at the same pickup or delivery location stay in the route.
+
 ### Location and commodity names
 
 Relay matches HUD objective notifications to markers using the mission and objective IDs. A direct notification takes precedence. Relay can also reuse a name at the same coordinates within the same zone and session. If the evidence conflicts, the overlay shows possible names. If a location cannot be identified, it displays **Lieu inconnu** (Unknown location).
@@ -55,6 +57,8 @@ Corrections are saved per objective in **.dev/lieux-confirmes.tsv**. The open ov
 If you started Relay after accepting a contract, open the contract in the mobiGlas and keep all **Objectifs principaux** visible. In **Comparer**, click the **+** icon to scan it. Review the title, pickups, deliveries, and quantities, then click the same icon again to confirm. The contract appears in **Objectifs** and **Itinéraire** for the current Relay session.
 
 Import before picking up any cargo. OCR imports a single commodity and rejects deliveries that already show progress. With several pickup locations, Relay needs enough quantity information to calculate a capacity-limited route.
+
+The contract list under **Comparer** also shows up to ten recent entries marked **Journal** from the selected log. Relay omits contracts already tracked and entries with a recorded terminal event, including completion or abandonment. Select an entry, verify that it is still active in the mobiGlas, and click **+** to add it using the objectives recorded in the log.
 
 ### Command line
 

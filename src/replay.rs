@@ -11,6 +11,8 @@ pub struct Replay {
     pub missions: Vec<Vec<Objective>>,
     pub oversized_lines: usize,
     pub(crate) places: Places,
+    pub(crate) ended: HashSet<String>,
+    pub(crate) titles: HashMap<String, String>,
 }
 
 impl Replay {
@@ -21,6 +23,7 @@ impl Replay {
     pub fn quantity(&self, objective: &Objective) -> Option<u32> {
         self.places.quantity(objective)
     }
+
 }
 
 pub fn read_log(reader: impl BufRead) -> io::Result<Replay> {
@@ -61,7 +64,13 @@ pub(crate) fn read_lines(mut reader: impl BufRead, include_unterminated: bool) -
                 }
                 Line::JoinedUniverse => replay.places.begin_session(),
                 Line::Oversized => replay.oversized_lines += 1,
-                Line::Accepted { .. } | Line::Other => {}
+                Line::Accepted { mission, title } => {
+                    replay.titles.insert(mission, title);
+                }
+                Line::Ended(mission) => {
+                    replay.ended.insert(mission);
+                }
+                Line::Other => {}
             }
         }
         if eof {
