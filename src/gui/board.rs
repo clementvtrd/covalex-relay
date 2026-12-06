@@ -337,18 +337,23 @@ impl Board {
         }
         if !route.waiting_missions.is_empty() || (route.blocked && total == 0) {
             lines.push(Line::Place("Objectifs à planifier".into()));
-            for (key, (objective, location)) in &self.objectives {
-                let waiting = route.waiting_missions.contains(&objective.mission_id.as_str());
-                if self.completed.contains(key) || !(waiting || (route.blocked && total == 0)) {
-                    continue;
+            lines.push(Line::Detail("Reprends ces objectifs dans le mobiGlas pour vérifier les quantités et les lieux de retrait.".into()));
+            for operation in [Operation::Pickup, Operation::Dropoff] {
+                for (key, (objective, location)) in &self.objectives {
+                    let waiting = route.waiting_missions.contains(&objective.mission_id.as_str());
+                    if objective.operation != operation || self.completed.contains(key)
+                        || !(waiting || (route.blocked && total == 0))
+                    {
+                        continue;
+                    }
+                    let place = match location {
+                        Location::Named(name) => name.as_str(),
+                        Location::Ambiguous(_) => "Lieu ambigu",
+                        Location::Unknown => "Lieu inconnu",
+                    };
+                    lines.push(Line::Detail(place.into()));
+                    lines.push(self.objective_line(objective));
                 }
-                let place = match location {
-                    Location::Named(name) => name.as_str(),
-                    Location::Ambiguous(_) => "Lieu ambigu",
-                    Location::Unknown => "Lieu inconnu",
-                };
-                lines.push(Line::Detail(place.into()));
-                lines.push(self.objective_line(objective));
             }
         }
         lines
@@ -357,7 +362,19 @@ impl Board {
     pub(super) fn complete_stop(&mut self, actions: Vec<StopAction>) {
         self.capacity_notice = None;
         let Some(capacity) = self.capacity else {
-            self.completed.extend(actions.into_iter().map(|action| action.key));
+            let mut completed = self.completed.clone();
+            for action in actions {
+                let Some((objective, _)) = self.objectives.get(&action.key) else { return; };
+                if objective.operation == Operation::Dropoff && self.objectives.iter().any(|(key, (other, _))| {
+                    other.mission_id == objective.mission_id && other.operation == Operation::Pickup
+                        && !completed.contains(key)
+                }) {
+                    self.capacity_notice = Some("Effectue d’abord les retraits de ce contrat avant de valider ce dépôt.".into());
+                    return;
+                }
+                completed.insert(action.key);
+            }
+            self.completed = completed;
             return;
         };
         let mut pending = BTreeMap::new();
@@ -460,7 +477,7 @@ mod tests {
     #[test]
     fn capacity_keeps_unquantified_objectives_visible_in_the_route() {
         let mut board = Board { capacity: NonZeroU32::new(120), ..Board::default() };
-        for (index, operation, place) in [(1, Operation::Pickup, "A"), (2, Operation::Pickup, "B"), (3, Operation::Dropoff, "C")] {
+        for (index, operation, place) in [(2, Operation::Pickup, "A"), (3, Operation::Pickup, "B"), (1, Operation::Dropoff, "C")] {
             board.observe(Event::Objective(Objective {
                 timestamp: String::new(), mission_id: "mission".into(), objective_id: index.to_string(),
                 contract: "HaulCargo_Multi4ToSingle_Waste_Waste_Stanton1_SmallGrade".into(),
@@ -470,8 +487,45 @@ mod tests {
         }
         let route = board.route_content();
         assert!(route.contains(&Line::Place("Objectifs à planifier".into())));
-        assert_eq!(route.iter().filter(|line| matches!(line, Line::Objective(_, label, _) if label == "Déchets")).count(), 3);
+        let operations: Vec<_> = route.iter().filter_map(|line| match line {
+            Line::Objective(operation, label, _) if label == "Déchets" => Some(*operation),
+            _ => None,
+        }).collect();
+        assert_eq!(operations, [Operation::Pickup, Operation::Pickup, Operation::Dropoff]);
         assert!(route.iter().all(|line| !matches!(line, Line::Stop(..))));
+    }
+
+    #[test]
+    fn refuses_to_validate_a_deposit_before_its_pickup_in_both_route_modes() {
+        let mut board = Board::default();
+        for (operation, id, place) in [(Operation::Pickup, "pickup_1", "Z"), (Operation::Dropoff, "dropoff_1", "A")] {
+            let objective = Objective {
+                timestamp: String::new(), mission_id: "mission".into(), objective_id: id.into(),
+                contract: "HaulCargo_AToB_RawOre_Quartz_Stanton1_SupplyGrade".into(),
+                contract_definition_id: String::new(), operation, zone_host_id: 1,
+                zone_session: 0, position: [1.0, 2.0, 3.0],
+            };
+            board.observe(Event::Objective(objective, Location::Named(place.into())));
+            board.observe(Event::QuantityUpdated(("mission".into(), id.into()), Some(10)));
+        }
+        for capacity in [None, NonZeroU32::new(120)] {
+            board.capacity = capacity;
+            board.completed.clear();
+            board.done_scu.clear();
+            let mut stops = board.route_content().into_iter().filter_map(|line| match line {
+                Line::Stop(_, name, actions) => Some((name, actions)),
+                _ => None,
+            });
+            let (origin, pickup) = stops.next().unwrap();
+            let (destination, deposit) = stops.next().unwrap();
+            assert_eq!((origin.as_str(), destination.as_str()), ("Z", "A"));
+            board.complete_stop(deposit.clone());
+            assert!(board.completed.is_empty());
+            assert!(board.capacity_notice.is_some());
+            board.complete_stop(pickup);
+            board.complete_stop(deposit);
+            assert_eq!(board.completed.len(), 2);
+        }
     }
 
     #[test]
