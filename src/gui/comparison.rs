@@ -292,7 +292,9 @@ pub(super) fn read_capture(source: Source) -> io::Result<Capture> {
     if source == Source::Automatic {
         command.arg("-Acceptation");
     }
-    let mut child = command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    // The overlay detaches its console, so the worker must own all standard handles.
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .spawn().map_err(|error| io::Error::new(error.kind(), format!("Impossible de démarrer l’OCR · {error}")))?;
     let started = Instant::now();
     let status = loop {
         if let Some(status) = child.try_wait()? {
